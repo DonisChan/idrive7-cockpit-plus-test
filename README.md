@@ -1,7 +1,7 @@
 <img src="apps/id7_cockpit_plus/icon.png" width="76" align="right" alt="Cockpit+">
 
 # Cockpit+ for BMW iDrive 7 (`id7_cockpit_plus`)
-这是一个测试用的仓库，用于在正式仓库发版前继续实车推送测试，非必要勿使用。
+这是一个测试用的仓库，用于在正式仓库发版前进行实车推送测试，非必要勿使用。
 ### 套件组件与版本
 
 | 组件名 | 类型 | 版本 | 说明 |
