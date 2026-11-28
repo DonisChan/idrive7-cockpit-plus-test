@@ -1,9 +1,12 @@
 'use strict';
 // Local display translation only. Never use this on signal names, IDs or stored settings.
-const locale = require('./locale.json');
-const dict = locale.strings || {};
-const language = locale.language || 'en';
-const localizedValues = new Set(Object.values(dict));
+const fs = require('fs');
+const path = require('path');
+const defaultLocale = require('./locale.json');
+let dict = defaultLocale.strings || {};
+const defaultLanguage = defaultLocale.language || 'en';
+let language = defaultLanguage;
+let localizedValues = new Set(Object.values(dict));
 const cache = new Map();
 function getLanguage() { return language; }
 // Plural forms live in the locale catalogs: "fault|faults<TAB>ошибка|ошибки|ошибок".
@@ -20,6 +23,7 @@ const PLURAL_RULES = {
         return mod10 >= 2 && mod10 <= 4 ? 1 : 2;
     },
     'zh-CN': () => 0,
+    'zh-TW': () => 0,
 };
 function plural(n, one, other, lang) {
     const key = one + '|' + other, lng = lang || language;
@@ -28,11 +32,48 @@ function plural(n, one, other, lang) {
     const forms = dict[key].split('|'), rule = PLURAL_RULES[lng] || PLURAL_RULES.en;
     return forms[Math.min(rule(n), forms.length - 1)];
 }
-const folded = Object.create(null);
-Object.keys(dict).forEach((key) => { folded[key.toLowerCase()] = dict[key]; });
+let folded = Object.create(null);
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const phrases = Object.keys(dict).filter((s) => s.length >= 4 && s.indexOf('|') < 0).sort((a, b) => b.length - a.length);
-const pattern = new RegExp('(^|[^A-Za-z0-9_./])(' + phrases.map(escape).join('|') + ')(?=$|[^A-Za-z0-9_./])', 'gi');
+let phrases = [];
+let pattern = /(?!)/;
+function rebuildLookup(nextLang, nextDict) {
+    language = nextLang || 'en';
+    dict = nextDict || {};
+    localizedValues = new Set(Object.values(dict));
+    folded = Object.create(null);
+    Object.keys(dict).forEach((key) => { folded[key.toLowerCase()] = dict[key]; });
+    phrases = Object.keys(dict).filter((s) => s.length >= 4 && s.indexOf('|') < 0).sort((a, b) => b.length - a.length);
+    pattern = phrases.length
+        ? new RegExp('(^|[^A-Za-z0-9_./])(' + phrases.map(escape).join('|') + ')(?=$|[^A-Za-z0-9_./])', 'gi')
+        : /(?!)/;
+    cache.clear();
+}
+rebuildLookup(defaultLanguage, defaultLocale.strings || {});
+
+function setLanguage(lang) {
+    const target = (!lang || lang === 'auto') ? defaultLanguage : String(lang);
+    if (target === 'en') {
+        rebuildLookup('en', {});
+        return 'en';
+    }
+    if (target === defaultLanguage && defaultLocale.strings) {
+        rebuildLookup(defaultLanguage, defaultLocale.strings);
+        return defaultLanguage;
+    }
+    try {
+        const locPath = path.join(__dirname, 'locales', target + '.json');
+        if (fs.existsSync(locPath)) {
+            const parsed = JSON.parse(fs.readFileSync(locPath, 'utf8'));
+            rebuildLookup(target, parsed || {});
+            return target;
+        }
+    } catch (e) { /* keep active locale on read failure */ }
+    if (target !== language) {
+        rebuildLookup(defaultLanguage, defaultLocale.strings || {});
+    }
+    return language;
+}
+
 function t(value) {
     const s = String(value == null ? '' : value);
     if (language === 'en') return s;
@@ -48,7 +89,7 @@ function t(value) {
         out = s.slice(0, s.indexOf(key)) + folded[key.toLowerCase()] + s.slice(s.indexOf(key) + key.length);
     } else {
         // Short words need context: "min 70" is a minimum, "12 min" is minutes.
-        out = language === 'zh-CN' ? s.replace(/\bmin(?=\s+-?\d)/g, '最小').replace(/\bmax(?=\s+-?\d)/g, '最大')
+        out = (language === 'zh-CN' || language === 'zh-TW') ? s.replace(/\bmin(?=\s+-?\d)/g, '最小').replace(/\bmax(?=\s+-?\d)/g, '最大')
             .replace(/\bAVG(?=\s+[+-]?\d)/g, '平均').replace(/\bACC\b/g, '加速') :
             language === 'ru' ? s.replace(/\bmin(?=\s+-?\d)/g, 'мин.').replace(/\bmax(?=\s+-?\d)/g, 'макс.')
                 .replace(/\bAVG(?=\s+[+-]?\d)/g, 'СРЕД.').replace(/\bACC\b/g, 'РАЗГОН') : s;
@@ -58,4 +99,4 @@ function t(value) {
     cache.set(s, out);
     return out;
 }
-module.exports = { t, plural, PLURAL_RULES, dict, getLanguage };
+module.exports = { t, plural, PLURAL_RULES, dict, getLanguage, setLanguage };
