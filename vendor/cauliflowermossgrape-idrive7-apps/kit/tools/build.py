@@ -13,7 +13,7 @@ The RHMI layout (application.xml + uiDescription.json) is GENERATED from the
 "screens" + "settings" in app.json, using only widget templates that BMW's own
 apps use on this firmware (see reference/rhmi-widget-cells.md).
 """
-import gzip, json, os, re, shutil, sys, tarfile, tempfile, uuid
+import copy, gzip, json, os, re, shutil, sys, tarfile, tempfile, uuid
 from xml.sax.saxutils import escape
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pack_data  # noqa: E402
@@ -519,8 +519,8 @@ def build_start_widget(spec, app_id, icon_src, out, pkg_out=None):
 
 
 def build(app_id, language='en', omit_sdk=False):
-    spec = json.load(open(os.path.join(APPS, app_id, 'app.json'), encoding='utf-8'))
-    spec = localize_spec(spec, language)
+    raw_spec = json.load(open(os.path.join(APPS, app_id, 'app.json'), encoding='utf-8'))
+    spec = localize_spec(raw_spec, language)
     spec.setdefault('id', app_id)
     ver = spec['version']
     stage = os.path.join(DIST, app_id)
@@ -539,6 +539,15 @@ def build(app_id, language='en', omit_sdk=False):
     unicode_resources(uidesc, strings, language)
     for lang, tbl in spec.get('strings', {}).items():
         strings.update(tbl)
+    strings_tw = None
+    if language == 'zh-CN' and 'zh-TW' in languages():
+        spec_tw = localize_spec(copy.deepcopy(raw_spec), 'zh-TW')
+        spec_tw.setdefault('id', app_id)
+        _xml_tw, uidesc_tw, raw_strings_tw, _ = build_ui(spec_tw, 'zh-TW')
+        unicode_resources(uidesc_tw, raw_strings_tw, 'zh-TW')
+        for _lang, tbl in spec_tw.get('strings', {}).items():
+            raw_strings_tw.update(tbl)
+        strings_tw = raw_strings_tw
 
     # --- source/ (the npm package) ---
     pkg = {
@@ -679,7 +688,8 @@ def build(app_id, language='en', omit_sdk=False):
     open(os.path.join(pr, 'uiDescriptions', 'ID7', 'application.xml'), 'w', encoding='utf-8', newline='\n').write(xml)
     json.dump(uidesc, open(os.path.join(pr, 'uiDescriptions', 'ID7', 'uiDescription.json'), 'w', encoding='utf-8', newline='\n'), indent=1)
     for lang in LANGS:
-        json.dump(strings, open(os.path.join(pr, 'variantGroups', 'Common', 'texts', lang + '.json'), 'w', encoding='utf-8', newline='\n'), ensure_ascii=False)
+        tbl_out = strings_tw if (lang == 'zh_TW' and strings_tw is not None) else strings
+        json.dump(tbl_out, open(os.path.join(pr, 'variantGroups', 'Common', 'texts', lang + '.json'), 'w', encoding='utf-8', newline='\n'), ensure_ascii=False)
     make_icon(spec, os.path.join(pr, 'variantGroups', 'Common', 'images', icon))
 
     ir = os.path.join(stage, 'rhmiData')
@@ -696,7 +706,8 @@ def build(app_id, language='en', omit_sdk=False):
     open(os.path.join(ir, 'uiDescription', 'application.xml'), 'w', encoding='utf-8', newline='\n').write(xml)
     json.dump(uidesc, open(os.path.join(ir, 'uiDescription', 'uiDescription.json'), 'w', encoding='utf-8', newline='\n'), indent=1)
     for lang in LANGS:
-        json.dump(strings, open(os.path.join(ir, 'strings', lang + '.json'), 'w', encoding='utf-8', newline='\n'), ensure_ascii=False)
+        tbl_out = strings_tw if (lang == 'zh_TW' and strings_tw is not None) else strings
+        json.dump(tbl_out, open(os.path.join(ir, 'strings', lang + '.json'), 'w', encoding='utf-8', newline='\n'), ensure_ascii=False)
     shutil.copy(os.path.join(pr, 'variantGroups', 'Common', 'images', icon), os.path.join(ir, 'resources', icon))
     if spec.get('startWidget'):
         info = build_start_widget(spec, app_id, os.path.join(ir, 'resources', icon), os.path.join(stage, 'rhmiDataStartWidget'),
