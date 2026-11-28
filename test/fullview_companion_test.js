@@ -645,7 +645,10 @@ function testSimplifiedChineseLocaleAndPackage() {
   assert.strictEqual(missing.length, 0, 'Missing CJK glyphs in cjk_gothic.pack: ' + missing.join(','));
 
   // Verify runtime setLanguage('zh-TW') switches translated terms dynamically
-  const builtI18n = require(path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript', 'kit', 'i18n.js'));
+  const builtI18nPath = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript', 'kit', 'i18n.js');
+  delete require.cache[require.resolve(builtLocalePath)];
+  delete require.cache[require.resolve(builtI18nPath)];
+  const builtI18n = require(builtI18nPath);
   builtI18n.setLanguage('zh-TW');
   assert.strictEqual(builtI18n.getLanguage(), 'zh-TW');
   assert.strictEqual(builtI18n.t('TIRE PRESSURE & TEMP'), '胎壓與胎溫');
