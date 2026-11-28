@@ -48,11 +48,11 @@ const DEFAULT_LAYOUT = {
     },
     speed: {
         enabled: true,
-        x: 372,
-        y: 328,
-        w: 220,
-        h: 90,
-        fontSize: 72,
+        x: 356,
+        y: 314,
+        w: 252,
+        h: 116,
+        fontSize: 84,
         showUnit: true,
     },
     below_speed: {
@@ -150,7 +150,7 @@ function mergeExternalLayout(extRaw) {
         }
         if (canon === 'speed') {
             if (typeof patch.fontSize === 'number' && isFinite(patch.fontSize)) {
-                target.fontSize = clampNum(Math.round(patch.fontSize), 36, 84);
+                target.fontSize = clampNum(Math.round(patch.fontSize), 36, 112);
             }
             if (typeof patch.showUnit === 'boolean') target.showUnit = patch.showUnit;
         }
@@ -206,8 +206,8 @@ function resolveWidgetRect(layoutState, name, fallbackRect, nudgeX, nudgeY, defa
             h: fallbackRect.h,
         };
     }
-    const wSpec = (layoutState && layoutState.widgets && layoutState.widgets[name]) || fallbackRect;
     const isCustom = Boolean(layoutState && layoutState.customKeys && layoutState.customKeys[name]);
+    const wSpec = (isCustom && layoutState && layoutState.widgets && layoutState.widgets[name]) || fallbackRect;
     const nx = typeof nudgeX === 'number' && isFinite(nudgeX) ? nudgeX : 0;
     const ny = typeof nudgeY === 'number' && isFinite(nudgeY) ? nudgeY : 0;
     const w = wSpec.w || fallbackRect.w;

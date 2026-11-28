@@ -382,6 +382,9 @@ class MediaTracker {
         this.coverRev = 0;
         this.coverCache = []; // [{ key, cover }] (keyed strictly by image byte FNV-1a hash!)
         this._coverUpdatedAt = 0;
+        this._coverClearAt = 0;
+        this._hmiEmptySince = 0;
+        this._everActive = false;
         this._chunkState = null; // { id, totalSize, buf, written }
         this._decodeTimer = null;
         this._coverRefetchTimer = null;
@@ -423,6 +426,7 @@ class MediaTracker {
         if (!buf || buf.length < 16 || buf.length > MAX_BYTES) return false;
         // Key by FNV-1a byte hash + length so Int64 coverArtId objects or reused IDs NEVER collide!
         const key = fnv1aHex(buf);
+        this._coverClearAt = 0;
         this._coverUpdatedAt = Date.now();
         const cached = this._cacheGet(key);
         if (cached) {
@@ -532,10 +536,17 @@ class MediaTracker {
         const parsed = parseHmiPlayerMetadata(v);
         if (!parsed) return;
         if (parsed.empty) {
-            this.hmiMeta = null;
+            if (!this._hmiEmptySince) this._hmiEmptySince = now;
+            if (now - this._hmiEmptySince >= 2500) {
+                this.hmiMeta = null;
+            }
             return;
         }
+        this._hmiEmptySince = 0;
+        this._everActive = true;
         const prevKey = this.hmiMeta ? (this.hmiMeta.title + '|' + this.hmiMeta.artist) : '';
+        const prevArtist = this.hmiMeta ? (this.hmiMeta.artist || '') : '';
+        const prevTrackId = this.hmiMeta ? this.hmiMeta.trackId : null;
         const nextKey = parsed.title + '|' + parsed.artist;
         this.hmiMeta = parsed;
         this.source = 'HMI';
@@ -545,7 +556,9 @@ class MediaTracker {
             this.mpMeta.title !== parsed.title) {
             this.mpMeta = null;
         }
-        if (prevKey && prevKey !== nextKey) {
+        const trackIdChanged = parsed.trackId !== null && prevTrackId !== null && parsed.trackId !== prevTrackId;
+        const isLyricOnlyUpdate = !trackIdChanged && Boolean(prevArtist && parsed.artist === prevArtist);
+        if (prevKey && prevKey !== nextKey && !isLyricOnlyUpdate) {
             this.time = null;
             this.trackSinceMs = now;
             this._scheduleCoverRefetch();
@@ -577,12 +590,13 @@ class MediaTracker {
         if (!chunk || chunk.length === 0 || totalSize <= 0) {
             if (totalSize === 0) {
                 this._chunkState = null;
-                this.cover = null;
-                this.coverRev++;
-                this._coverUpdatedAt = Date.now();
+                if (!this._coverClearAt) {
+                    this._coverClearAt = Date.now() + 2500;
+                }
             }
             return false;
         }
+        this._coverClearAt = 0;
         if (totalSize > MAX_BYTES) return false;
 
         if (offset === 0 && chunk.length >= totalSize) {
@@ -639,13 +653,16 @@ class MediaTracker {
         const now = typeof nowMs === 'number' ? nowMs : Date.now();
         const parsed = parseMediaPlayerMetadata(v);
         const prevTrack = this.mpMeta ? (this.mpMeta.title + '|' + this.mpMeta.artist) : '';
+        const prevArtist = this.mpMeta ? (this.mpMeta.artist || '') : '';
         this.mpMeta = parsed;
         if (!parsed) return;
+        this._everActive = true;
         this.mpUpdatedAt = now;
         if (!this.source) this.source = 'CarPlay';
         const nextTrack = parsed.title + '|' + parsed.artist;
         const trackChanged = Boolean(prevTrack && prevTrack !== nextTrack);
-        if (trackChanged) {
+        const isLyricOnlyUpdate = Boolean(prevArtist && parsed.artist === prevArtist);
+        if (trackChanged && !isLyricOnlyUpdate) {
             this.time = null;
             this.trackSinceMs = now;
         } else if (!this.trackSinceMs) {
@@ -653,7 +670,7 @@ class MediaTracker {
         }
         if (parsed.coverFile) {
             this._loadCoverFile(parsed.coverFile);
-        } else if (trackChanged) {
+        } else if (trackChanged && !isLyricOnlyUpdate) {
             this._scheduleCoverRefetch();
         }
     }
@@ -668,7 +685,7 @@ class MediaTracker {
     triggerBcClick(reason, nowMs) {
         const now = typeof nowMs === 'number' ? nowMs : Date.now();
         const src = reason || 'bc';
-        const minGapMs = (this.lastBcSource && this.lastBcSource !== src) ? 420 : 160;
+        const minGapMs = (this.lastBcSource && this.lastBcSource !== src) ? 650 : 160;
         if (this.lastBcAt > 0 && now - this.lastBcAt < minGapMs) return false;
         this.lastBcAt = now;
         this.bcClicks++;
@@ -768,6 +785,7 @@ class MediaTracker {
         const elapsedSec = ((now / 1000) % totalSec);
         return {
             active: true,
+            everActive: true,
             playing: true,
             source: 'CarPlay',
             title: 'Midnight City',
@@ -792,6 +810,16 @@ class MediaTracker {
     snapshot(nowMs, isDemo) {
         const now = typeof nowMs === 'number' ? nowMs : Date.now();
         if (isDemo) return this.demoSnapshot(now);
+        if (this._hmiEmptySince && now - this._hmiEmptySince >= 2500) {
+            this.hmiMeta = null;
+            this._hmiEmptySince = 0;
+        }
+        if (this._coverClearAt && now >= this._coverClearAt) {
+            this._coverClearAt = 0;
+            this.cover = null;
+            this.coverRev++;
+            this._coverUpdatedAt = now;
+        }
 
         let title = '';
         let artist = '';
@@ -819,11 +847,15 @@ class MediaTracker {
             artist = m.artist || m.album || '';
         }
 
-        const key = title + '|' + artist;
-        if (key && key !== this.trackKey) {
-            this.trackKey = key;
-            this.trackSinceMs = now;
-        } else if (!key) {
+        const trackIdent = (h && h.trackId !== null && h.trackId !== undefined)
+            ? ('ID:' + h.trackId)
+            : (artist ? ('A:' + artist) : ('T:' + title));
+        if (title && trackIdent !== this.trackKey) {
+            if (this.trackKey || !this.trackSinceMs) {
+                this.trackSinceMs = now;
+            }
+            this.trackKey = trackIdent;
+        } else if (!title) {
             this.trackKey = '';
         }
 
@@ -832,6 +864,7 @@ class MediaTracker {
 
         return {
             active,
+            everActive: Boolean(this._everActive || active),
             playing: this.playing,
             source: this.source || (m ? 'CarPlay' : ''),
             title,
@@ -960,7 +993,7 @@ function resolveRightWidgetPage(settingsObj, media, isCharging, bcBase) {
     if (allowTpms) enabled.push('tpms');
     if (!enabled.length) return 'off';
 
-    const activeEnabled = (!isCharging && allowMedia && !(media && media.active) && enabled.length > 1)
+    const activeEnabled = (!isCharging && allowMedia && !(media && (media.active || media.everActive)) && enabled.length > 1)
         ? enabled.filter((p) => p !== 'media')
         : enabled;
     const cycle = activeEnabled.concat(['off']);

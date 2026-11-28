@@ -1531,6 +1531,7 @@ class SignalHub {
         this.navTracker = new NavTracker(this.opts);
         this.mediaTracker = new MediaTracker();
         this.leadTracker = new LeadVehicleTracker();
+        this.onSpeedChange = null;
         this.live = { tpms: {}, brakeRestVal: null, rawBraking: null };
         this.hvacState = createHvacState();
         this.chargingRaw = { _shorePowerSince: 0 };
@@ -1625,11 +1626,15 @@ class SignalHub {
             statusCarSpeed2: (v) => {
                 const val = sc('speed', v && v.speedVehicleCentreOfGravity);
                 if (val !== null) {
+                    const prevSpd = this.live.speedKmh;
                     this.live.speedKmh = val;
                     markReal();
                     const g = this.guess.feed(this.live.rpm, val);
                     if (g !== null) this.live.guessedGear = g;
                     else if (val < 3) this.live.guessedGear = undefined;
+                    if (typeof this.onSpeedChange === 'function' && prevSpd !== val) {
+                        try { this.onSpeedChange(val, Date.now()); } catch (e) { /* ignore speed listener errors */ }
+                    }
                 }
             },
             highVoltageStorageInfoToExternal: (v) => {
@@ -1704,6 +1709,7 @@ class SignalHub {
                 if (!v || typeof v !== 'object') return;
                 const p = PROGRAMS[v.displayProgramGearbox];
                 this.live.mdriveProgram = p || 'D';
+                this.live.mdriveActive = true;
                 markReal();
             },
         });
@@ -3098,6 +3104,7 @@ class SignalHub {
         return {
             speedKmh: l.speedKmh !== undefined ? l.speedKmh : null,
             rpm: l.rpm !== undefined ? l.rpm : 0,
+            mdriveActive: Boolean(l.mdriveActive),
             gear: gear !== undefined ? gear : null,
             stage: l.stage || null,
             program,

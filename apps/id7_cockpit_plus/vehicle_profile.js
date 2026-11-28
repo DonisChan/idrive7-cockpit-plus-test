@@ -151,8 +151,10 @@ class VehicleProfile {
     }
 
     reset() {
-        this.detectedType = null; // null until clear evidence ('phev' | 'ice')
+        this.detectedType = null; // null until clear evidence ('bev' | 'phev' | 'ice')
         this.iceOnlySince = 0;
+        this.bevOnlySince = 0;
+        this.seenIce = false;
         this.engineOn = false;
         this.engineOffSince = 0;
         this._alertState = { _v12LowSince: 0, _soc12LowSince: 0 };
@@ -163,27 +165,55 @@ class VehicleProfile {
         const s = settings || {};
         const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
 
-        // 1. Vehicle type ('auto' | 'phev' | 'ice')
+        // 1. Vehicle type ('auto' | 'bev' | 'phev' | 'ice')
+        const rpmVal = typeof t.rpm === 'number' && isFinite(t.rpm) ? t.rpm : 0;
+        const oilVal = typeof t.oilTempC === 'number' && isFinite(t.oilTempC) ? t.oilTempC : null;
+        const coolVal = typeof t.coolantTempC === 'number' && isFinite(t.coolantTempC) ? t.coolantTempC : null;
         const hasHv = (t.soc !== null && t.soc !== undefined) ||
             (t.hvKw !== null && t.hvKw !== undefined) ||
             (t.battTempC !== null && t.battTempC !== undefined) ||
             (t.erangeKm !== null && t.erangeKm !== undefined) ||
             Boolean(t.smeAnswered);
+        const hasIce = (rpmVal > 0) ||
+            (oilVal !== null) ||
+            (typeof t.frangeKm === 'number' && isFinite(t.frangeKm) && t.frangeKm > 0) ||
+            (typeof t.dmeFuelLh === 'number' && isFinite(t.dmeFuelLh)) ||
+            (typeof t.gear === 'number' && isFinite(t.gear) && t.gear >= 1);
+        if (hasIce) {
+            this.seenIce = true;
+            this.bevOnlySince = 0;
+        }
 
-        if (s.vehicle === 'phev' || s.vehicle === 'ice') {
+        if (s.vehicle === 'bev' || s.vehicle === 'phev' || s.vehicle === 'ice') {
             this.detectedType = s.vehicle;
         } else if (hasHv) {
-            this.detectedType = 'phev';
             this.iceOnlySince = 0;
-        } else if ((t.rpm || 0) > 400 && !t.smeAnswered) {
+            if (hasIce || this.seenIce) {
+                this.detectedType = 'phev';
+            } else {
+                if (!this.bevOnlySince) this.bevOnlySince = now;
+                const explicitNoFuelRange = (typeof t.frangeKm === 'number' && isFinite(t.frangeKm) && t.frangeKm === 0);
+                if (explicitNoFuelRange || (now - this.bevOnlySince >= 3000)) {
+                    this.detectedType = 'bev';
+                } else if (!this.detectedType) {
+                    this.detectedType = 'phev';
+                }
+            }
+        } else if (oilVal !== null || coolVal !== null || (typeof t.frangeKm === 'number' && isFinite(t.frangeKm) && t.frangeKm > 0)) {
+            this.detectedType = 'ice';
+            this.bevOnlySince = 0;
+        } else if (rpmVal > 400 && !t.smeAnswered) {
             if (!this.iceOnlySince) this.iceOnlySince = now;
             if (now - this.iceOnlySince >= 5000) this.detectedType = 'ice';
         }
         const vehicleType = this.detectedType || 'phev';
 
         // 2. Engine running hysteresis (prevent flicker on quick PHEV starts/stops)
-        const rpm = typeof t.rpm === 'number' && isFinite(t.rpm) ? t.rpm : 0;
-        if (vehicleType === 'ice') {
+        const rpm = rpmVal;
+        if (vehicleType === 'bev') {
+            this.engineOn = false;
+            this.engineOffSince = 0;
+        } else if (vehicleType === 'ice') {
             // On pure ICE cars, start/stop at lights still keeps ICE powertrain view active
             this.engineOn = true;
             this.engineOffSince = 0;
@@ -206,13 +236,13 @@ class VehicleProfile {
 
         // 3. Operating mode: 'ev_drive' | 'ev_regen' | 'gas_cold' | 'gas_warm'
         const coldOilC = typeof s.coldOilC === 'number' && isFinite(s.coldOilC) ? s.coldOilC : 75;
-        const oilTempC = typeof t.oilTempC === 'number' && isFinite(t.oilTempC) ? t.oilTempC : null;
-        const coolantTempC = typeof t.coolantTempC === 'number' && isFinite(t.coolantTempC) ? t.coolantTempC : null;
+        const oilTempC = oilVal;
+        const coolantTempC = coolVal;
         const hvKw = typeof t.hvKw === 'number' && isFinite(t.hvKw) ? t.hvKw : null;
         const speedKmh = typeof t.speedKmh === 'number' && isFinite(t.speedKmh) ? t.speedKmh : 0;
 
         let mode;
-        if (vehicleType === 'phev' && !this.engineOn) {
+        if (vehicleType === 'bev' || (vehicleType === 'phev' && !this.engineOn)) {
             mode = (hvKw !== null && hvKw <= -1.5 && speedKmh > 2) ? 'ev_regen' : 'ev_drive';
         } else {
             const refTempC = oilTempC !== null ? oilTempC : (coolantTempC !== null ? coolantTempC + 5 : null);
