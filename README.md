@@ -6,12 +6,12 @@
 
 | 组件名 | 类型 | 版本 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **`cluster-render`** | 工具 | `2.9.6` | RAMSES 19 + Dcsm2 仪表与 HUD 合成器，支持 `1632x720`、`host_layers` 与实车标定 KOMBI4 表圈轮廓 + 平滑单调 `340/100/7` 上眉过渡 + 上下对称 `mask_mode=1/2/3` 着色器遮罩（基于 `robertnisipeanu/idrive-apps`） |
-| **`waze-on-cluster`** | 工具 | `2.9.2` | FullView 全屏 CarPlay / AA 地图解码器（`1632x720`、`--safe 840x570+396+40`、`idle_ms=600000` 熄火保活）与 HUD 投影 |
+| **`cluster-render`** | 工具 | `2.9.8` | RAMSES 19 + Dcsm2 仪表与 HUD 合成器，支持 `1632x720`、`host_layers` 与实车标定 KOMBI4 表圈轮廓 + 平滑单调 `340/100/7` 上眉过渡 + 上下对称 `mask_mode=1/2/3` 着色器遮罩（基于 `robertnisipeanu/idrive-apps`） |
+| **`waze-on-cluster`** | 工具 | `2.9.4` | FullView 全屏 CarPlay / AA 地图解码器（`1632x720`、`--safe 840x570+396+40`、`idle_ms=600000` 熄火保活）与 HUD 投影 |
 | **`robertn_waze_cluster`** | 应用 | `0.6.17` | *Maps on cluster* 车机控制界面（已适配识别 `1632x720` 全屏补丁状态） |
 | **`mgu-render`** | 工具 *（可选）* | `0.6.26` | OpenGL ES 2 GPU 渲染守护进程（源自 `robertnisipeanu/mgu-store`） |
 | **`cockpit-fullview`** | 工具 | `1.0.0` | 自动可逆修复旧版 `cluster-render.local.conf` 槽位冲突并禁用重叠原生 C++ 浮窗 |
-| **`id7_cockpit_plus`** | 应用 | `0.9.15` | **Cockpit+ 主程序**：三模式地图切换（全屏融合 / `0x203` 对称居中 / 纯原厂 `0x100`+`0x200`）、昼夜无暗斑平滑 `340/100/7` 眉线过渡、自定义 `28..160px` 渐变宽度、丝滑 BC 切换、公制车内温度避让、5AU 顶置转向卡、ETA 与 HUD 控件 |
+| **`id7_cockpit_plus`** | 应用 | `0.9.17` | **Cockpit+ 主程序**：三模式地图切换（全屏融合 / `0x203` 对称居中 / 纯原厂 `0x100`+`0x200`）、昼夜无暗斑平滑 `340/100/7` 眉线过渡、自定义 `28..160px` 渐变宽度、丝滑 BC 切换、公制车内温度避让、5AU 顶置转向卡、ETA 与 HUD 控件 |
 
 ### 通过 MGU Store 安装（Releases 源）
 
