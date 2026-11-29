@@ -3720,6 +3720,46 @@ function inBox(x, y, box) {
         assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 65 }, 50100, 'isc'), false);
         assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 1 }, 50200, 'isc'), true);
         assert.strictEqual(mt2.pageIndex, 3);
+
+        // 6. Right-wing curved album-art backdrop MUST update when track cover art changes (must NOT stay stuck on song 1)
+        const makeSolidCover = (id, r, g, b) => {
+            const buf = Buffer.alloc(176 * 176 * 4);
+            for (let i = 0; i < buf.length; i += 4) {
+                buf[i] = r; buf[i + 1] = g; buf[i + 2] = b; buf[i + 3] = 255;
+            }
+            return { w: 176, h: 176, id, d: buf };
+        };
+        const rBg = new OverlayRenderer({ allowPanel: true });
+        const bgCfg = { enabled: true, mapHostMode: 'fullview_dials', rightWidget: true, widgetMedia: true, widgetTrip: false, widgetTpms: false };
+        const cov1 = makeSolidCover('blue-cover', 20, 80, 240);
+        const cov2 = makeSolidCover('red-cover', 245, 70, 20);
+        const makeMediaModel = (title, artist, cov, rev) => ({
+            units: unitsMod.METRIC_PRESET,
+            profile: { vehicleType: 'ice', engineOn: true, mode: 'gas_warm', isEv: false, isCold: false, alert: null },
+            efficiency: { fuelLPer100km: 7.5 },
+            telemetry: {
+                speedKmh: 50, rpm: 1600, stage: 'D', program: 'D', gear: 4,
+                media: { active: true, everActive: true, playing: true, title, artist, cover: cov, coverRev: rev, trackSinceMs: 1000, bcStep: 0 },
+            },
+        });
+        const samplePx = (cv, x, y) => {
+            const off = (y * cv.w + x) * 4;
+            return { r: cv.d[off], g: cv.d[off + 1], b: cv.d[off + 2], a: cv.d[off + 3] };
+        };
+        rBg.render(makeMediaModel('Song 1', 'Artist 1', cov1, 1), bgCfg, 1000);
+        const px1 = samplePx(rBg.layers.right_widget.cv, 350, 260);
+        assert(px1.a > 0 && px1.b > px1.r + 20, 'Curved wing backdrop for Song 1 must reflect blue album art, got ' + JSON.stringify(px1));
+
+        rBg.render(makeMediaModel('Song 2', 'Artist 2', cov2, 2), bgCfg, 2000);
+        const px2 = samplePx(rBg.layers.right_widget.cv, 350, 260);
+        assert(px2.a > 0 && px2.r > px2.b + 20, 'Curved wing backdrop for Song 2 must update to red/orange art, got ' + JSON.stringify(px2));
+        const cachedRef2 = rBg._backdropCache && rBg._backdropCache.buf;
+        assert(cachedRef2, 'Backdrop cache must be populated');
+
+        // Re-rendering Song 2 with same cover object must reuse cached backdrop buffer
+        rBg.render(makeMediaModel('Song 2', 'Artist 2', cov2, 2), bgCfg, 2200);
+        assert.strictEqual(rBg._backdropCache.buf, cachedRef2, 'Unchanged song cover must hit _backdropCache');
+        rBg.close();
     });
 
     /* 33. High-Speedometer Responsiveness (Event Fast-Path + Native GPU Text Layer) & Speed Display Offset */
