@@ -739,68 +739,45 @@ class MediaTracker {
     feedTurnSignal(v, nowMs) {
         if (!isObj(v)) return;
         this._lastTurnSignalAt = typeof nowMs === 'number' ? nowMs : Date.now();
-        const chKeys = Object.keys(this._stalkChannels);
-        for (let i = 0; i < chKeys.length; i++) {
-            this._stalkChannels[chKeys[i]].downVal = null;
-        }
     }
 
     feedStalk(v, nowMs, channel) {
         const now = typeof nowMs === 'number' ? nowMs : Date.now();
         const raw = isObj(v) ? v.operationColumnStalks : v;
-        if (typeof raw !== 'number' || !isFinite(raw) || raw === 255) return false;
+        if (typeof raw !== 'number' || !isFinite(raw) || raw < 0 || raw >= 255) return false;
         this.rawStalk = raw;
         const chKey = channel || 'default';
+        // Real BMW iDrive 7 (KOMBI4) hardware-verified bitmask on de.bmw.body.Light.IndicatorSteeringColumn:
+        //   0x01 (1) = turn left, 0x02 (2) = turn right, 0x04 (4) = high-beam flash (Lichthupe),
+        //   0x08 (8) = steady high beam, 0x40 (64) = BC button!
+        const bcPressed = (raw & 0x40) !== 0;
         let st = this._stalkChannels[chKey];
         if (!st) {
-            st = { rest: raw, downVal: null, downAt: 0 };
+            st = { bcDown: bcPressed, downAt: bcPressed ? now : 0 };
             this._stalkChannels[chKey] = st;
             this._stalkRest = raw;
             return false;
         }
-        // Ignore changes while HBA / flash-to-pass / high-beam flags are active on the same object
+        // Ignore if HBA button is actively pressed on the same event object
         if (isObj(v)) {
             const hba = String(v.statusPushButtonMainBeamAssistant || '').toUpperCase();
             if (hba && /GEDRUECKT|PRESSED|ACTIVE|ON/.test(hba) && !/KEINE|NOT|INACTIVE|OFF/.test(hba)) {
-                st.downVal = null;
-                return false;
-            }
-            if (v.statusFlashToPass === 1 || v.statusFlashToPass === true ||
-                v.statusHighBeam === 1 || v.statusHighBeam === true) {
-                st.downVal = null;
+                st.bcDown = false;
                 return false;
             }
         }
-        // Ignore changes coinciding with turn-signal / 3-blink lane-change actuation (1.5s lockout)
-        if (this._lastTurnSignalAt > 0 && now - this._lastTurnSignalAt < 1500) {
-            st.downVal = null;
-            st.rest = raw;
-            this._stalkRest = raw;
-            return false;
-        }
-        if (raw !== st.rest) {
-            const diffMask = raw ^ st.rest;
-            // Only treat BMW BC button bit (0x04) pulses as BC press; ignore turn-left (1), turn-right (2), high-beam flash (8/16)
-            if ((diffMask & 0x04) === 0) {
-                st.downVal = null;
-                return false;
-            }
-            if (st.downVal === null) {
-                st.downVal = raw;
+        if (bcPressed) {
+            if (!st.bcDown) {
+                st.bcDown = true;
                 st.downAt = now;
-            } else if (now - st.downAt > 1500) {
-                // Sustained new stalk position, adopt as new rest
-                st.rest = raw;
-                st.downVal = null;
-                this._stalkRest = raw;
             }
             return false;
         }
-        // Returned to resting value: if it was a momentary <=1200ms BC bit pulse, count as BC click!
-        if (st.downVal !== null) {
+        // BC bit (0x40) released: short tap (<= 1200ms) counts as BC click; long press (> 1200ms trip reset) ignored
+        if (st.bcDown) {
             const heldMs = now - st.downAt;
-            st.downVal = null;
-            if (heldMs >= 0 && heldMs <= 1200 && (this._lastTurnSignalAt === 0 || now - this._lastTurnSignalAt >= 1500)) {
+            st.bcDown = false;
+            if (heldMs >= 0 && heldMs <= 1200) {
                 return this.triggerBcClick('stalk_' + chKey, now);
             }
         }
