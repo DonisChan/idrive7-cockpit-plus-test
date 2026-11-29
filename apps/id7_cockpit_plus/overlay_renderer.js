@@ -69,7 +69,8 @@ function buildSpeedGlyphAtlas(fontFamily, pxSize) {
     const items = [];
     let minOy = 0;
     let maxBot = 8;
-    let totalW = 2;
+    let widest = 2;
+    let sumW = 2;
 
     for (let i = 0; i < SPEED_GLYPH_CHARS.length; i++) {
         const ch = SPEED_GLYPH_CHARS[i];
@@ -86,27 +87,52 @@ function buildSpeedGlyphAtlas(fontFamily, pxSize) {
         const advScaled = Math.max(1, Math.round(adv * sc));
         if (oyScaled < minOy) minOy = oyScaled;
         if (oyScaled + h > maxBot) maxBot = oyScaled + h;
-        items.push({ cp, rf, gx, gy, gw, gh, sc, w, h, ox: oxScaled, oy: oyScaled, adv: advScaled, x: totalW });
-        totalW += w + 2;
+        if (w + 4 > widest) widest = w + 4;
+        sumW += w + 2;
+        items.push({ cp, rf, gx, gy, gw, gh, sc, w, h, ox: oxScaled, oy: oyScaled, adv: advScaled, x: 0, y: 0 });
     }
 
     const baselineY = Math.max(2, -Math.floor(minOy) + 2);
     const line = Math.max(16, baselineY + Math.ceil(maxBot) + 2);
-    const atlasW = totalW;
-    const atlasH = line;
+    // Power-of-two atlas width (always 4-byte aligned for OpenGL ES GL_R8 GL_UNPACK_ALIGNMENT=4!)
+    const targetW = Math.min(1024, Math.max(widest, sumW));
+    let atlasW = 64;
+    while (atlasW < targetW && atlasW < 1024) atlasW *= 2;
+    if (widest > atlasW && atlasW < 2048) {
+        while (atlasW < widest && atlasW < 2048) atlasW *= 2;
+    }
+
+    // Shelf-pack glyphs with 2px empty padding so bilinear filtering never bleeds
+    let curX = 2;
+    let curY = 2;
+    let shelfH = 0;
+    for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (curX + it.w + 2 > atlasW) {
+            curX = 2;
+            curY += shelfH + 2;
+            shelfH = 0;
+        }
+        it.x = curX;
+        it.y = curY;
+        curX += it.w + 2;
+        if (it.h > shelfH) shelfH = it.h;
+    }
+    const rawH = Math.max(16, curY + shelfH + 2);
+    const atlasH = (rawH + 3) & ~3;
     if (atlasW > 2048 || atlasH > 2048) return null;
 
     const pixels = Buffer.alloc(atlasW * atlasH);
     const glyphSpecs = [];
     for (let i = 0; i < items.length; i++) {
         const it = items[i];
-        const top = baselineY + it.oy;
+        const lineTop = baselineY + it.oy;
         const src = it.rf.alpha;
         const srcAtlasW = it.rf.atlasW || it.gw;
-        if (it.gw > 0 && it.gh > 0 && top >= 0 && top + it.h <= atlasH) {
+        if (it.gw > 0 && it.gh > 0 && it.y >= 0 && it.y + it.h <= atlasH && it.x >= 0 && it.x + it.w <= atlasW) {
             for (let y = 0; y < it.h; y++) {
                 const sy = it.gy + Math.min(it.gh - 1, Math.floor(y / it.sc));
-                const dstOff = (top + y) * atlasW + it.x;
+                const dstOff = (it.y + y) * atlasW + it.x;
                 const srcRow = sy * srcAtlasW;
                 for (let x = 0; x < it.w; x++) {
                     const sx = it.gx + Math.min(it.gw - 1, Math.floor(x / it.sc));
@@ -115,7 +141,7 @@ function buildSpeedGlyphAtlas(fontFamily, pxSize) {
             }
         }
         glyphSpecs.push(
-            it.cp + ':' + it.x + ',' + top + ',' + it.w + ',' + it.h + ',' + it.ox + ',' + top + ',' + it.adv
+            it.cp + ':' + it.x + ',' + it.y + ',' + it.w + ',' + it.h + ',' + it.ox + ',' + lineTop + ',' + it.adv
         );
     }
 
@@ -786,14 +812,9 @@ class OverlayRenderer {
         const canShaderHost = Boolean(panelAllowed) && (!this.ready || this.crHostMask);
         let effectiveMode = 'native';
         let maskModeNum = 0;
-        if (canShaderHost) {
-            if (cleanMode === 'fullview_dials') {
-                effectiveMode = 'fullview_dials';
-                maskModeNum = this.crHostMask ? 1 : 0;
-            } else if (cleanMode === 'center_panel') {
-                effectiveMode = standbyCenter ? 'standby_center' : 'center_masked';
-                maskModeNum = this.crHostMask ? (standbyCenter ? 3 : 2) : 0;
-            }
+        if (canShaderHost && cleanMode === 'fullview_dials') {
+            effectiveMode = 'fullview_dials';
+            maskModeNum = this.crHostMask ? 1 : 0;
         }
         this.hostModeActive = effectiveMode;
 
@@ -1081,15 +1102,8 @@ class OverlayRenderer {
             (t.rpm === 0 || t.rpm === null || t.rpm === undefined) &&
             (t.speedKmh === null || t.speedKmh === undefined || t.speedKmh < 0.5)
         );
-        if (!basePanelAvailable || isOuterOnlyMode || !isCenterPanelMode) {
-            this._standbyRescueActive = false;
-        } else if (drivingActive || (!this.mapSlotLocked && !wazeSlotLocked && !engineOffStandby)) {
-            this._standbyRescueActive = false;
-            if (drivingActive) this.mapSlotLocked = false;
-        } else if (this.mapSlotLocked || wazeSlotLocked || engineOffStandby) {
-            this._standbyRescueActive = true;
-        }
-        this.standbyRescue = this._standbyRescueActive;
+        this._standbyRescueActive = false;
+        this.standbyRescue = false;
         const nativePanelReleased = Boolean(basePanelAvailable && !isOuterOnlyMode && isPureNativeMode);
         let panelAllowed = false;
         let showMapOverlay = false;
@@ -1098,7 +1112,7 @@ class OverlayRenderer {
             showMapOverlay = !canPanel && s.fallbackMapBar !== false && wazeOn;
         }
         const wantHostMode = (panelAllowed && !isOuterOnlyMode) ? rawMapMode : 'native';
-        this._syncMapHost(wantHostMode, s.mapBezelFeather || 'standard', this._standbyRescueActive, panelAllowed && !isOuterOnlyMode, s.mapBezelFeatherCustomPx);
+        this._syncMapHost(wantHostMode, s.mapBezelFeather || 'standard', false, panelAllowed && !isOuterOnlyMode, s.mapBezelFeatherCustomPx);
 
         let hudYieldedToNav = false;
         let hudYieldReason = '';
@@ -1146,9 +1160,7 @@ class OverlayRenderer {
         const hvSocGaugeEnabled = !safeMinimal && s.hvSocGauge !== false;
         const cabinTempEnabled = !safeMinimal && s.cabinTempDisplay !== false;
         const speedMode = s.clusterSpeedOverlay;
-        const autoSpeedEligible = this.hostModeActive === 'fullview_dials' ||
-            this.hostModeActive === 'center_masked' ||
-            this.hostModeActive === 'standby_center';
+        const autoSpeedEligible = this.hostModeActive === 'fullview_dials';
         const speedSettingOn = isPureNativeMode ? false
             : ((speedMode === false || speedMode === 'off') ? false
                 : ((speedMode === true || speedMode === 'on') ? true : autoSpeedEligible));

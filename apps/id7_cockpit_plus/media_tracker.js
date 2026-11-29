@@ -400,6 +400,8 @@ class MediaTracker {
         this.lastBcSource = '';
         this.onBcClick = typeof o.onBcClick === 'function' ? o.onBcClick : null;
         this._kombiSelBase = null;
+        this._kombiBcBase = null;
+        this._kombiBcSeen = false;
         this._stalkRest = null;
         this._stalkChannels = Object.create(null);
         this._lastTurnSignalAt = 0;
@@ -537,7 +539,7 @@ class MediaTracker {
         if (!parsed) return;
         if (parsed.empty) {
             if (!this._hmiEmptySince) this._hmiEmptySince = now;
-            if (now - this._hmiEmptySince >= 2500) {
+            if (now - this._hmiEmptySince >= 5000) {
                 this.hmiMeta = null;
             }
             return;
@@ -591,7 +593,7 @@ class MediaTracker {
             if (totalSize === 0) {
                 this._chunkState = null;
                 if (!this._coverClearAt) {
-                    this._coverClearAt = Date.now() + 2500;
+                    this._coverClearAt = Date.now() + 5000;
                 }
             }
             return false;
@@ -705,8 +707,24 @@ class MediaTracker {
         const c2 = typeof v.statusActivationInstrumentPackBC === 'number' && v.statusActivationInstrumentPackBC < 2147483647
             ? v.statusActivationInstrumentPackBC : null;
         if (c1 === null && c2 === null) return false;
-        const sig = String(c1) + ':' + String(c2);
-        this.rawKombiSel = sig;
+        this.rawKombiSel = String(c1) + ':' + String(c2);
+        // Track statusActivationInstrumentPackBC (c2) exclusively whenever available:
+        // statusActivationInstrumentPackContent (c1) changes automatically while driving
+        // (drive mode banners, ACC, nav popups, Check Control) without pressing the BC button!
+        if (c2 !== null) {
+            this._kombiBcSeen = true;
+            if (this._kombiBcBase === null) {
+                this._kombiBcBase = c2;
+                return false;
+            }
+            if (c2 !== this._kombiBcBase) {
+                this._kombiBcBase = c2;
+                return this.triggerBcClick('kombi_sel', nowMs);
+            }
+            return false;
+        }
+        if (this._kombiBcSeen) return false;
+        const sig = String(c1);
         if (this._kombiSelBase === null) {
             this._kombiSelBase = sig;
             return false;
@@ -721,6 +739,10 @@ class MediaTracker {
     feedTurnSignal(v, nowMs) {
         if (!isObj(v)) return;
         this._lastTurnSignalAt = typeof nowMs === 'number' ? nowMs : Date.now();
+        const chKeys = Object.keys(this._stalkChannels);
+        for (let i = 0; i < chKeys.length; i++) {
+            this._stalkChannels[chKeys[i]].downVal = null;
+        }
     }
 
     feedStalk(v, nowMs, channel) {
@@ -736,31 +758,50 @@ class MediaTracker {
             this._stalkRest = raw;
             return false;
         }
-        // Ignore changes coinciding with turn-signal actuation
-        if (now - this._lastTurnSignalAt < 320) {
+        // Ignore changes while HBA / flash-to-pass / high-beam flags are active on the same object
+        if (isObj(v)) {
+            const hba = String(v.statusPushButtonMainBeamAssistant || '').toUpperCase();
+            if (hba && /GEDRUECKT|PRESSED|ACTIVE|ON/.test(hba) && !/KEINE|NOT|INACTIVE|OFF/.test(hba)) {
+                st.downVal = null;
+                return false;
+            }
+            if (v.statusFlashToPass === 1 || v.statusFlashToPass === true ||
+                v.statusHighBeam === 1 || v.statusHighBeam === true) {
+                st.downVal = null;
+                return false;
+            }
+        }
+        // Ignore changes coinciding with turn-signal / 3-blink lane-change actuation (1.5s lockout)
+        if (this._lastTurnSignalAt > 0 && now - this._lastTurnSignalAt < 1500) {
             st.downVal = null;
             st.rest = raw;
             this._stalkRest = raw;
             return false;
         }
         if (raw !== st.rest) {
+            const diffMask = raw ^ st.rest;
+            // Only treat BMW BC button bit (0x04) pulses as BC press; ignore turn-left (1), turn-right (2), high-beam flash (8/16)
+            if ((diffMask & 0x04) === 0) {
+                st.downVal = null;
+                return false;
+            }
             if (st.downVal === null) {
                 st.downVal = raw;
                 st.downAt = now;
             } else if (now - st.downAt > 1500) {
-                // Sustained new stalk position (e.g. steady high-beam lever), adopt as new rest
+                // Sustained new stalk position, adopt as new rest
                 st.rest = raw;
                 st.downVal = null;
                 this._stalkRest = raw;
             }
             return false;
         }
-        // Returned to resting value: if it was a momentary <=1200ms button pulse, count as BC click!
+        // Returned to resting value: if it was a momentary <=1200ms BC bit pulse, count as BC click!
         if (st.downVal !== null) {
             const heldMs = now - st.downAt;
             st.downVal = null;
-            if (heldMs >= 0 && heldMs <= 1200 && now - this._lastTurnSignalAt >= 320) {
-                return this.triggerBcClick('stalk_bc', now);
+            if (heldMs >= 0 && heldMs <= 1200 && (this._lastTurnSignalAt === 0 || now - this._lastTurnSignalAt >= 1500)) {
+                return this.triggerBcClick('stalk_' + chKey, now);
             }
         }
         return false;
@@ -810,7 +851,7 @@ class MediaTracker {
     snapshot(nowMs, isDemo) {
         const now = typeof nowMs === 'number' ? nowMs : Date.now();
         if (isDemo) return this.demoSnapshot(now);
-        if (this._hmiEmptySince && now - this._hmiEmptySince >= 2500) {
+        if (this._hmiEmptySince && now - this._hmiEmptySince >= 5000) {
             this.hmiMeta = null;
             this._hmiEmptySince = 0;
         }
