@@ -130,6 +130,7 @@
   "Full-screen CarPlay map host": "儀表地圖顯示模式",
   "FullView Map (alpha cutout, default)": "全螢幕融合雙錶盤 (透明漸層，預設)",
   "Center Small Map (0x203 with widgets & BC)": "置中標準小地圖 (0x203，保留自繪右卡與外圈)",
+  "Center Small Map (OEM 0x100 + widgets & BC)": "置中標準小地圖 (原廠0x100切角 + 自繪右卡與外圈)",
   "Pure Stock Map (0x100 native dials & stock BC)": "純原廠模式 (0x100小地圖與原廠右側BC)",
   "Center Small Map (expanded cutout, native speed)": "置中標準小地圖 (加寬置中，原車車速)",
   "Center Small Map (native dials & right BC)": "置中原廠地圖 (原廠錶盤與右側 BC)",
