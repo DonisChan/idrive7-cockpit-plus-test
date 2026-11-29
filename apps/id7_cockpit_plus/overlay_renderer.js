@@ -1703,6 +1703,7 @@ class OverlayRenderer {
                         : null;
                     const rwKey = 'M|' + getLanguage() + '|' + rwRect.x + ',' + rwRect.y + '|' + (media
                         ? [media.active ? 1 : 0, media.playing ? 1 : 0, media.title, media.artist, media.coverRev,
+                            media.cover && media.cover.id ? media.cover.id : '',
                             titleInfo ? titleInfo.page : 0, remKey, totKey].join('|')
                         : 'none');
                     if (rwKey !== this.lastRightWidgetKey || !lRw.prevBuf) {
@@ -2150,11 +2151,14 @@ class OverlayRenderer {
         const cover = hasMedia ? media.cover : null;
 
         if (cover && cover.d && cover.w === coverSide && cover.h === coverSide) {
-            const coverSig = String(media.albumArtKey || '') + '|' + coverSide + '|' +
+            const coverId = (cover.id !== undefined && cover.id !== null) ? String(cover.id) : '';
+            const coverRevKey = (media.coverRev !== undefined && media.coverRev !== null) ? String(media.coverRev) : '';
+            const coverSig = coverId + '|' + coverRevKey + '|' + coverSide + '|' +
                 cv.w + 'x' + cv.h + '|' + (typeof ox === 'number' ? ox : 1244) + ',' +
                 (typeof oy === 'number' ? oy : 88) + ',' + fgCx;
             let bgBuf = null;
             if (this._backdropCache && this._backdropCache.sig === coverSig &&
+                this._backdropCache.coverRef === cover.d &&
                 this._backdropCache.buf && this._backdropCache.buf.length === cv.d.length) {
                 bgBuf = this._backdropCache.buf;
             } else {
@@ -2165,7 +2169,7 @@ class OverlayRenderer {
                     vy: 274,
                 });
                 if (bgBuf && bgBuf.length === cv.d.length) {
-                    this._backdropCache = { sig: coverSig, buf: bgBuf };
+                    this._backdropCache = { sig: coverSig, coverRef: cover.d, buf: bgBuf };
                 }
             }
             if (bgBuf && bgBuf.length === cv.d.length) {
