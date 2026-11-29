@@ -1612,9 +1612,9 @@ function inBox(x, y, box) {
         assert.strictEqual(r.lastSummary.rightWidgetPage, 'trip');
         assert.strictEqual(r.layers.right_widget.visible, true);
 
-        // Cycle 2: Left-stalk momentary button pulse (operationColumnStalks 0 -> 4 -> 0) -> flips 'trip' -> 'off' (when widgetTpms not enabled)
+        // Cycle 2: Left-stalk momentary BC button pulse (operationColumnStalks 0 -> 64 -> 0, bit 0x40) -> flips 'trip' -> 'off' (when widgetTpms not enabled)
         mt.feedStalk({ operationColumnStalks: 0 }, 13000); // baseline rest
-        mt.feedStalk({ operationColumnStalks: 4 }, 13100); // press
+        mt.feedStalk({ operationColumnStalks: 64 }, 13100); // press BC (0x40)
         assert.strictEqual(mt.feedStalk({ operationColumnStalks: 0 }, 13220), true); // release
         mSnap = mt.snapshot(13220, false);
         assert.strictEqual(mSnap.page, 'tpms');
@@ -1659,7 +1659,7 @@ function inBox(x, y, box) {
         const mtCh = new MediaTracker({ onBcClick: () => { bcCbCount++; } });
         mtCh.feedStalk({ operationColumnStalks: 0 }, 1000, 'isc');
         mtCh.feedStalk({ operationColumnStalks: 16 }, 1005, 'isc_complete'); // different baseline on complete channel!
-        mtCh.feedStalk({ operationColumnStalks: 4 }, 1100, 'isc');
+        mtCh.feedStalk({ operationColumnStalks: 64 }, 1100, 'isc');
         mtCh.feedStalk({ operationColumnStalks: 0 }, 1105, 'isc'); // 5ms quick tap must still trigger!
         assert.strictEqual(mtCh.bcClicks, 1, 'isolated stalk channel must trigger even on fast 5ms pulse');
         assert.strictEqual(bcCbCount, 1, 'onBcClick listener must fire immediately on BC click');
@@ -1800,7 +1800,7 @@ function inBox(x, y, box) {
         const mtCh = new MediaTracker({ onBcClick: () => { bcCbCount++; } });
         mtCh.feedStalk({ operationColumnStalks: 0 }, 1000, 'isc');
         mtCh.feedStalk({ operationColumnStalks: 16 }, 1005, 'isc_complete'); // different baseline on complete channel!
-        mtCh.feedStalk({ operationColumnStalks: 4 }, 1100, 'isc');
+        mtCh.feedStalk({ operationColumnStalks: 64 }, 1100, 'isc');
         mtCh.feedStalk({ operationColumnStalks: 0 }, 1105, 'isc'); // 5ms quick tap must still trigger!
         assert.strictEqual(mtCh.bcClicks, 1, 'isolated stalk channel must trigger even on fast 5ms pulse');
         assert.strictEqual(bcCbCount, 1, 'onBcClick listener must fire immediately on BC click');
@@ -3689,32 +3689,37 @@ function inBox(x, y, box) {
         assert.strictEqual(mt2.feedKombiSelection({ statusActivationInstrumentPackContent: 1, statusActivationInstrumentPackBC: 2 }, 33000), true, 'Real c2 BC change must trigger BC');
         assert.strictEqual(mt2.pageIndex, 1);
 
-        // 5b. feedStalk ignores turn-left (1), turn-right (2), high-beam flash (8/16), HBA, and turn-signal lockout (<1500ms);
-        // genuine BC bit (0x04) on isc triggers once and isc_complete 200ms later is cross-deduped!
+        // 5b. feedStalk uses hardware-verified BMW BC bit 0x40 (64):
+        // ignores turn-left (1), turn-right (2), high-beam flash (4!), steady high-beam (8), latched stalk (16/32), HBA, and SNA (255);
+        // genuine BC bit 0x40 (0 -> 64 -> 0) on isc triggers once (even with turn signal active: 1 -> 65 -> 1), and isc_complete (16 -> 80 -> 16) 200ms later is cross-deduped!
         assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 0 }, 40000, 'isc'), false);
         assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 16 }, 40000, 'isc_complete'), false);
-        // Turn-left (0 -> 1 -> 0), turn-right (0 -> 2 -> 0), high-beam (0 -> 8 -> 0, 0 -> 16 -> 0) -> ALL ignored!
-        for (const bogus of [1, 2, 3, 8, 16]) {
-            assert.strictEqual(mt2.feedStalk({ operationColumnStalks: bogus }, 41000 + bogus * 100, 'isc'), false);
-            assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 0 }, 41050 + bogus * 100, 'isc'), false);
+        // Turn-left (1), turn-right (2), flash-to-pass high-beam (4), steady high-beam (8), other bits (16, 32), SNA (255) -> ALL ignored!
+        for (const bogus of [1, 2, 3, 4, 8, 16, 32, 255]) {
+            assert.strictEqual(mt2.feedStalk({ operationColumnStalks: bogus }, 41000 + bogus * 10, 'isc'), false);
+            assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 0 }, 41005 + bogus * 10, 'isc'), false);
         }
-        assert.strictEqual(mt2.pageIndex, 1, 'Turn signals & high-beam flash must NEVER flip BC page');
-        // HBA active -> ignored even if bit 0x04 toggles
-        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 4, statusPushButtonMainBeamAssistant: 'GEDRUECKT' }, 45000, 'isc'), false);
+        assert.strictEqual(mt2.pageIndex, 1, 'Turn signals & high-beam flash (0x04) must NEVER flip BC page');
+        // HBA active -> ignored even if bit 0x40 toggles
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 64, statusPushButtonMainBeamAssistant: 'GEDRUECKT' }, 45000, 'isc'), false);
         assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 0, statusPushButtonMainBeamAssistant: 'KEINE_BETAETIGUNG' }, 45100, 'isc'), false);
         assert.strictEqual(mt2.pageIndex, 1);
-        // Active turn signal lockout (within 1500ms) -> ignored
-        mt2.feedTurnSignal({ turnIndicatorLeft: 1 }, 46000);
-        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 4 }, 46800, 'isc'), false);
-        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 0 }, 46900, 'isc'), false);
+        // Long-press BC (> 1200ms trip reset) -> ignored!
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 64 }, 46000, 'isc'), false);
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 0 }, 47500, 'isc'), false);
         assert.strictEqual(mt2.pageIndex, 1);
-        // Genuine BC press (0 -> 4 -> 0) after lockout -> triggers ONCE, and isc_complete (16 -> 20 -> 16) 200ms later is deduped!
-        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 4 }, 49000, 'isc'), false);
+        // Genuine BC press (0 -> 64 -> 0) triggers ONCE, and isc_complete (16 -> 80 -> 16) 200ms later is cross-deduped!
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 64 }, 49000, 'isc'), false);
         assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 0 }, 49100, 'isc'), true);
         assert.strictEqual(mt2.pageIndex, 2);
-        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 20 }, 49200, 'isc_complete'), false);
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 80 }, 49200, 'isc_complete'), false);
         assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 16 }, 49300, 'isc_complete'), false, 'isc_complete duplicate 200ms after isc must be cross-deduped');
         assert.strictEqual(mt2.pageIndex, 2);
+        // Genuine BC press while turn signal is active (1 -> 65 -> 1) ALSO works cleanly!
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 1 }, 50000, 'isc'), false);
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 65 }, 50100, 'isc'), false);
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 1 }, 50200, 'isc'), true);
+        assert.strictEqual(mt2.pageIndex, 3);
     });
 
     /* 33. High-Speedometer Responsiveness (Event Fast-Path + Native GPU Text Layer) & Speed Display Offset */
