@@ -435,25 +435,25 @@ function testOverlayRendererFullviewMapHost() {
   assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_mode, 1);
   assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_feather, 44);
 
-  // 3. Center Small Map ('center_panel' / legacy 'center') keeps panel 0x203 active in BOTH driving (mask_mode: 2)
-  // and engine-off (mask_mode: 3), keeping outer vitals + BC right_widget + redrawn speed alive symmetrically!
+  // 3. Center Small Map ('center_panel' / legacy 'center') unhosts map to native 0x100 (authentic OEM trapezoid cutout)
+  // while keeping panel 0x203 active (outer vitals + self-drawn BC right_widget) and NOT auto-enabling redrawn speed!
+  const unhostsBeforeCenter = calls.unhosts.length;
   r.render(model, { enabled: true, mapHostMode: 'center_panel', mapBezelFeather: 'custom', mapBezelFeatherCustomPx: 72 }, 1100);
   assert.strictEqual(r.lastSummary.isCenterPanelMode, true);
   assert.strictEqual(r.lastSummary.panelAllowed, true);
-  assert.strictEqual(r.lastSummary.hostModeActive, 'center_masked');
-  assert.strictEqual(r.lastSummary.bezelMaskMode, 'center');
-  assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_mode, 2);
-  assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_feather, 72);
-  assert.strictEqual(r.lastSummary.showClusterSpeed, true, 'Center Small Map must enable redrawn speed automatically');
+  assert.strictEqual(r.lastSummary.hostModeActive, 'native');
+  assert.strictEqual(r.lastSummary.bezelMaskMode, 'off');
+  assert.ok(calls.unhosts.length > unhostsBeforeCenter && calls.unhosts[calls.unhosts.length - 1] === 'map', 'center_panel must unhost map to native 0x100');
+  assert.strictEqual(r.lastSummary.showClusterSpeed, false, 'Center Small Map must use native OEM speed by default (auto)');
   assert.notStrictEqual(r.lastSummary.rightWidgetPage, 'off', 'center_panel keeps Cockpit+ BC right_widget active');
 
-  // 3b. Engine-off in center_panel switches smoothly to symmetric mask_mode: 3 while keeping 0x203 & right_widget alive
+  // 3b. Engine-off in center_panel stays cleanly in native 0x100 + 0x203 right_widget (zero shader standby jump)
   const parkedCenterModel = { units, profile, telemetry: { speedKmh: 0, rpm: 0, stage: null, navRouteActive: true }, efficiency: {} };
-  r.render(parkedCenterModel, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'center_panel' }, 1130);
+  r.render(parkedCenterModel, { enabled: true, mapHostMode: 'center_panel' }, 1130);
   assert.strictEqual(r.lastSummary.panelAllowed, true);
-  assert.strictEqual(r.lastSummary.hostModeActive, 'standby_center');
-  assert.strictEqual(r.lastSummary.bezelMaskMode, 'standby');
-  assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_mode, 3);
+  assert.strictEqual(r.lastSummary.hostModeActive, 'native');
+  assert.strictEqual(r.lastSummary.bezelMaskMode, 'off');
+  assert.strictEqual(r.lastSummary.showClusterSpeed, false);
   assert.notStrictEqual(r.lastSummary.rightWidgetPage, 'off');
 
   // 3c. Pure Stock Mode ('native' / legacy 'off') releases panel 0x203 and unhosts to 0x100 in BOTH driving & engine-off

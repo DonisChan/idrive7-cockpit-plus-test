@@ -3470,42 +3470,45 @@ function inBox(x, y, box) {
         assert.strictEqual(hostCustom.mask_feather, 44);
         assert.strictEqual(r1.lastSummary.mapFeatherPx, 44);
 
-        // 1d. Center Small Map on panel 0x203 ('center_panel' / legacy 'center'):
-        // Consistent hosting on 0x203 in BOTH driving (mask_mode=2 with symmetric hexagon) and engine-off (mask_mode=3),
-        // keeping outer vitals + right_widget + redrawn speed active!
+        // 1d. Center Small Map ('center_panel' / legacy 'center'):
+        // Unhosts map back to native BMW 0x100 slot (preserving OEM cutout + OEM speed box) while keeping
+        // 0x203 overlay active for self-drawn right_widget BC cards, turn card, ETA pill, and outer vitals!
         for (const cMode of ['center_panel', 'center']) {
+            const unhostsBefore = env1.ops.filter((o) => o.op === 'unhost' && o.target === 'map').length;
             r1.render(model, { enabled: true, mapHostMode: cMode, mapBezelFeather: 'custom', mapBezelFeatherCustomPx: 52 }, 2200);
             await wait(30);
-            const hCenter = env1.ops.filter((o) => o.op === 'host').pop();
             assert.strictEqual(r1.lastSummary.isCenterPanelMode, true);
             assert.strictEqual(r1.lastSummary.panelAllowed, true);
-            assert.strictEqual(r1.lastSummary.hostModeActive, 'center_masked');
-            assert.strictEqual(r1.lastSummary.bezelMaskMode, 'center');
-            assert.strictEqual(hCenter.mask_mode, 2);
-            assert.strictEqual(hCenter.mask_feather, 52);
-            assert.strictEqual(r1.lastSummary.showClusterSpeed, true, 'center_panel auto-enables redrawn speed');
+            assert.strictEqual(r1.lastSummary.hostModeActive, 'native');
+            assert.strictEqual(r1.lastSummary.bezelMaskMode, 'off');
+            assert.strictEqual(r1.lastSummary.showClusterSpeed, false, 'center_panel uses native OEM speed under default auto');
             assert.notStrictEqual(r1.lastSummary.rightWidgetPage, 'off', 'center_panel keeps Cockpit+ right_widget active');
+            if (cMode === 'center_panel') {
+                assert(env1.ops.filter((o) => o.op === 'unhost' && o.target === 'map').length > unhostsBefore, 'center_panel must unhost map to OEM 0x100');
+            }
         }
         const standbyModel = Object.assign({}, model, {
             telemetry: { speedKmh: 0, rpm: 0, stage: null, program: 'D', gear: 0, navRouteActive: true, navHasLanes: false },
         });
         r1.render(standbyModel, { enabled: true, mapHostMode: 'center_panel', mapBezelFeather: 'standard' }, 2500);
         await wait(40);
-        const hStandbyCenter = env1.ops.filter((o) => o.op === 'host').pop();
+        assert.strictEqual(r1.lastSummary.isCenterPanelMode, true);
         assert.strictEqual(r1.lastSummary.panelAllowed, true);
-        assert.strictEqual(r1.lastSummary.hostModeActive, 'standby_center');
-        assert.strictEqual(r1.lastSummary.bezelMaskMode, 'standby');
-        assert.strictEqual(hStandbyCenter.mask_mode, 3);
+        assert.strictEqual(r1.lastSummary.hostModeActive, 'native');
+        assert.strictEqual(r1.lastSummary.bezelMaskMode, 'off');
+        assert.strictEqual(r1.lastSummary.showClusterSpeed, false);
         assert.notStrictEqual(r1.lastSummary.rightWidgetPage, 'off');
 
-        // Engine restarts -> stays in center_panel mask_mode=2 cleanly
+        // Engine restarts -> stays in native 0x100 + 0x203 widgets cleanly without forced redrawn speed
         const drivingModel = Object.assign({}, model, {
             telemetry: { speedKmh: 0, rpm: 850, stage: 'D', program: 'D', gear: 1, navRouteActive: true, navHasLanes: false },
         });
         r1.render(drivingModel, { enabled: true, mapHostMode: 'center_panel' }, 2700);
         await wait(40);
-        assert.strictEqual(r1.lastSummary.hostModeActive, 'center_masked');
-        assert.strictEqual(env1.ops.filter((o) => o.op === 'host').pop().mask_mode, 2);
+        assert.strictEqual(r1.lastSummary.isCenterPanelMode, true);
+        assert.strictEqual(r1.lastSummary.hostModeActive, 'native');
+        assert.strictEqual(r1.lastSummary.showClusterSpeed, false);
+        assert.notStrictEqual(r1.lastSummary.rightWidgetPage, 'off');
 
         // 1e. Pure Stock Mode ('native' / legacy 'off') releases panel 0x203 and unhosts to native 0x100
         // in BOTH driving and engine-off so BMW KOMBI4 displays genuine stock map + stock 0x200 BC card while HUD stays active!
@@ -3657,23 +3660,61 @@ function inBox(x, y, box) {
         assert.strictEqual(sLyric.trackSinceMs, initialStartMs, 'Lyric updates must preserve trackSinceMs without resetting card');
         assert.strictEqual(coverCalls, 0, 'Lyric updates must not trigger redundant cover refetch');
 
-        // 3. Transient empty metadata + totalSize:0 cover drop during CarPlay buffer glitch holds active media instead of flashing TPMS!
+        // 3. Transient empty metadata + totalSize:0 cover drop during CarPlay buffer glitch / voice ducking holds active media (5000ms) instead of flashing TPMS!
         mt.feedHmiMetadata({ firstLineText: '', secondLineText: '' }, 13000);
         mt.feedHmiCoverArt({ totalSize: 0, coverArt: [] }, true);
-        const sHold = mt.snapshot(14000, false); // within 2500ms hold window
-        assert.strictEqual(sHold.active, true, 'Transient empty HMI metadata must hold previous active media');
+        const sHold = mt.snapshot(17000, false); // within 5000ms hold window
+        assert.strictEqual(sHold.active, true, 'Transient empty HMI metadata must hold previous active media for 5s');
         assert.strictEqual(sHold.everActive, true);
         const { resolveRightWidgetPage } = require(path.join(APP_DIR, 'media_tracker'));
         assert.strictEqual(resolveRightWidgetPage({ rightWidget: true, widgetMedia: true, widgetTrip: true, widgetTpms: true }, sHold, false, 0), 'media', 'Must not flash TPMS on transient media packet drop');
 
         // 4. BC cross-channel dedup within 650ms advances page only ONCE, while >= 650ms advances cleanly!
         assert.strictEqual(mt.pageIndex, 0);
-        assert.strictEqual(mt.triggerBcClick('stalk_bc', 20000), true);
+        assert.strictEqual(mt.triggerBcClick('stalk_isc', 20000), true);
         assert.strictEqual(mt.pageIndex, 1);
         assert.strictEqual(mt.triggerBcClick('kombi_sel', 20400), false, 'Cross-channel BC duplicate within 650ms must be ignored');
         assert.strictEqual(mt.pageIndex, 1);
         assert.strictEqual(mt.triggerBcClick('kombi_sel', 20700), true, 'BC press after >= 650ms gap must advance page');
         assert.strictEqual(mt.pageIndex, 2);
+
+        // 5. BC false-trigger immunity while driving:
+        // 5a. feedKombiSelection ignores statusActivationInstrumentPackContent (c1) popup noise when c2 (BC) is unchanged!
+        const mt2 = new MediaTracker({ log: { info: () => {}, warn: () => {}, error: () => {} } });
+        assert.strictEqual(mt2.feedKombiSelection({ statusActivationInstrumentPackContent: 1, statusActivationInstrumentPackBC: 0 }, 30000), false);
+        assert.strictEqual(mt2.pageIndex, 0);
+        assert.strictEqual(mt2.feedKombiSelection({ statusActivationInstrumentPackContent: 5, statusActivationInstrumentPackBC: 0 }, 31000), false, 'c1 drive-mode/nav popup open must NOT trigger BC');
+        assert.strictEqual(mt2.feedKombiSelection({ statusActivationInstrumentPackContent: 1, statusActivationInstrumentPackBC: 0 }, 32000), false, 'c1 popup close must NOT trigger BC');
+        assert.strictEqual(mt2.pageIndex, 0);
+        assert.strictEqual(mt2.feedKombiSelection({ statusActivationInstrumentPackContent: 1, statusActivationInstrumentPackBC: 2 }, 33000), true, 'Real c2 BC change must trigger BC');
+        assert.strictEqual(mt2.pageIndex, 1);
+
+        // 5b. feedStalk ignores turn-left (1), turn-right (2), high-beam flash (8/16), HBA, and turn-signal lockout (<1500ms);
+        // genuine BC bit (0x04) on isc triggers once and isc_complete 200ms later is cross-deduped!
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 0 }, 40000, 'isc'), false);
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 16 }, 40000, 'isc_complete'), false);
+        // Turn-left (0 -> 1 -> 0), turn-right (0 -> 2 -> 0), high-beam (0 -> 8 -> 0, 0 -> 16 -> 0) -> ALL ignored!
+        for (const bogus of [1, 2, 3, 8, 16]) {
+            assert.strictEqual(mt2.feedStalk({ operationColumnStalks: bogus }, 41000 + bogus * 100, 'isc'), false);
+            assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 0 }, 41050 + bogus * 100, 'isc'), false);
+        }
+        assert.strictEqual(mt2.pageIndex, 1, 'Turn signals & high-beam flash must NEVER flip BC page');
+        // HBA active -> ignored even if bit 0x04 toggles
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 4, statusPushButtonMainBeamAssistant: 'GEDRUECKT' }, 45000, 'isc'), false);
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 0, statusPushButtonMainBeamAssistant: 'KEINE_BETAETIGUNG' }, 45100, 'isc'), false);
+        assert.strictEqual(mt2.pageIndex, 1);
+        // Active turn signal lockout (within 1500ms) -> ignored
+        mt2.feedTurnSignal({ turnIndicatorLeft: 1 }, 46000);
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 4 }, 46800, 'isc'), false);
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 0 }, 46900, 'isc'), false);
+        assert.strictEqual(mt2.pageIndex, 1);
+        // Genuine BC press (0 -> 4 -> 0) after lockout -> triggers ONCE, and isc_complete (16 -> 20 -> 16) 200ms later is deduped!
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 4 }, 49000, 'isc'), false);
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 0 }, 49100, 'isc'), true);
+        assert.strictEqual(mt2.pageIndex, 2);
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 20 }, 49200, 'isc_complete'), false);
+        assert.strictEqual(mt2.feedStalk({ operationColumnStalks: 16 }, 49300, 'isc_complete'), false, 'isc_complete duplicate 200ms after isc must be cross-deduped');
+        assert.strictEqual(mt2.pageIndex, 2);
     });
 
     /* 33. High-Speedometer Responsiveness (Event Fast-Path + Native GPU Text Layer) & Speed Display Offset */
@@ -3762,8 +3803,22 @@ function inBox(x, y, box) {
         assert.strictEqual(gpuOps.drops.length, 3);
         assert.strictEqual(gpuOps.drops[2], gpuOps.fonts[0].ref, 'Font asset must be dropped AFTER its text layers');
 
+        // All 4 speedScale x 3 speedFontStyle presets MUST produce power-of-two w, 4-byte aligned w & h (prevents GL_R8 GL_UNPACK_ALIGNMENT=4 shearing!)
+        let tAtlas = 2300;
+        for (const sc of ['compact', 'standard', 'large', 'xlarge']) {
+            for (const fsName of ['sport_italic', 'sport_bold', 'oem']) {
+                tAtlas += 100;
+                rGpu.render(model, Object.assign({}, cfgGpu, { speedScale: sc, speedFontStyle: fsName }), tAtlas);
+                const latestFont = gpuOps.fonts[gpuOps.fonts.length - 1];
+                assert.strictEqual(latestFont.w & (latestFont.w - 1), 0, 'GPU R8 atlas w must be power-of-two for ' + sc + '/' + fsName + ', got ' + latestFont.w);
+                assert.strictEqual(latestFont.w % 4, 0, 'GPU R8 atlas w must be 4-byte aligned for ' + sc + '/' + fsName);
+                assert.strictEqual(latestFont.h % 4, 0, 'GPU R8 atlas h must be 4-byte aligned for ' + sc + '/' + fsName);
+                assert.strictEqual(latestFont.pixels.length, latestFont.w * latestFont.h, 'Atlas buffer length must equal w*h');
+            }
+        }
+
         // Hiding speed hides both GPU text layers cleanly
-        rGpu.render(model, Object.assign({}, cfgGpu, { clusterSpeedOverlay: 'off' }), 2500);
+        rGpu.render(model, Object.assign({}, cfgGpu, { clusterSpeedOverlay: 'off' }), tAtlas + 200);
         assert.strictEqual(rGpu.lastSummary.speedGpuText, false);
         assert(gpuOps.sets.some((s) => s.opts.visible === false));
         rGpu.close();
