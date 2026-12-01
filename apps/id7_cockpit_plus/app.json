@@ -2,7 +2,7 @@
   "id": "id7_cockpit_plus",
   "title": "Cockpit+",
   "description": "Cockpit+ for BMW iDrive 7 (KOMBI4 + HUD): calibrated KOMBI4 bezel SDF FullView with 340/7 halo & custom fade width, symmetric Center Small Map (0x203), Pure Stock 0x100+0x200 mode, smooth BC card cycling, raised 5AU turn card & ETA pill, and bold HUD navigation",
-  "version": "0.9.21",
+  "version": "0.9.15",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "idrive7-cockpit-plus",
@@ -28,8 +28,8 @@
   "iconGlyph": "id7_cockpit_plus",
   "mguHmi": ["ID7"],
   "requires": {
-    "cluster-render": "2.9.8",
-    "waze-on-cluster": "2.9.4",
+    "cluster-render": "2.9.6",
+    "waze-on-cluster": "2.9.2",
     "cockpit-fullview": "1.0.0"
   },
   "signals": {
@@ -283,7 +283,6 @@
         "enabled",
         "displayTarget",
         "vehicle",
-        "uiLanguage",
         "unitSystem",
         [
           "button",
@@ -371,6 +370,7 @@
       "title": "Cluster",
       "repoLink": false,
       "settings": [
+        "clusterSlotMode",
         [
           "button",
           "BTN_COCKPIT_NAV",
@@ -391,7 +391,6 @@
         ],
         "belowSpeedLine1",
         "belowSpeedLine2",
-        "belowSpeedPlate",
         "gearDisplay",
         "cabinTempDisplay",
         "brakeIndicator",
@@ -412,17 +411,10 @@
         "mapBezelFeatherCustomPx",
         "clusterTurnCard",
         "turnCardTriggerM",
-        "turnCardAlign",
-        "turnCardScale",
-        "turnCardTextOffsetX",
         "turnCardPlate",
         "clusterEtaPill",
-        "etaPillScale",
         "etaPillPlate",
         "clusterSpeedOverlay",
-        "speedDisplayOffset",
-        "speedFontStyle",
-        "speedScale",
         "speedPlate",
         [
           "button",
@@ -596,26 +588,19 @@
       ]
     },
     {
-      "key": "uiLanguage",
-      "label": "Display language",
+      "key": "clusterSlotMode",
+      "label": "Cluster display mode",
       "type": "choice",
-      "default": "auto",
+      "default": "panel_only",
+      "reset": 4,
       "options": [
         [
-          "auto",
-          "Follow build default"
+          "panel_only",
+          "Full Cluster (all overlays + right widgets)"
         ],
         [
-          "zh-CN",
-          "Simplified Chinese"
-        ],
-        [
-          "zh-TW",
-          "Traditional Chinese"
-        ],
-        [
-          "en",
-          "English"
+          "map_only",
+          "Outer Vitals Only (hides right widget & fullview)"
         ]
       ]
     },
@@ -918,47 +903,18 @@
       ]
     },
     {
-      "key": "belowSpeedPlate",
-      "label": "Below-speed readout background",
-      "type": "choice",
-      "default": "none",
-      "options": [
-        [
-          "none",
-          "Frameless (no background)"
-        ],
-        [
-          "glass_light",
-          "Light translucent glass"
-        ],
-        [
-          "glass_frost",
-          "Frosted smoke glass"
-        ],
-        [
-          "glass",
-          "Deep translucent glass"
-        ],
-        [
-          "outline_only",
-          "Thin outline border only"
-        ]
-      ]
-    },
-    {
       "key": "gearDisplay",
       "label": "Current gear (1-8 in D)",
       "type": "choice",
-      "default": "below_speed",
-      "reset": 2,
+      "default": "next_to_d",
       "options": [
-        [
-          "below_speed",
-          "Below speed"
-        ],
         [
           "next_to_d",
           "Next to D (bottom bar)"
+        ],
+        [
+          "below_speed",
+          "Below speed"
         ],
         [
           "off",
@@ -1122,11 +1078,7 @@
       "options": [
         [
           "auto",
-          "Auto (detect BEV / PHEV / ICE)"
-        ],
-        [
-          "bev",
-          "Pure Electric (i4 / iX / iX3 / BEV)"
+          "Auto (detect PHEV / ICE)"
         ],
         [
           "phev",
@@ -1233,7 +1185,7 @@
         ],
         [
           "center_panel",
-          "Center Small Map (OEM 0x100 + widgets & BC)"
+          "Center Small Map (0x203 with widgets & BC)"
         ],
         [
           "native",
@@ -1246,19 +1198,19 @@
       "label": "Bezel fade width",
       "type": "choice",
       "default": "standard",
-      "reset": 5,
+      "reset": 4,
       "options": [
         [
           "standard",
-          "Standard 52 px (default)"
+          "Standard 96 px (default)"
         ],
         [
           "tight",
-          "Compact 36 px (wider map)"
+          "Compact 68 px (wider map)"
         ],
         [
           "wide",
-          "Soft 84 px (wider fade)"
+          "Soft 130 px (wider fade)"
         ],
         [
           "custom",
@@ -1271,7 +1223,7 @@
       "label": "Custom map fade width",
       "type": "number",
       "unit": "px",
-      "default": 52,
+      "default": 96,
       "steps": [
         28,
         36,
@@ -1324,87 +1276,14 @@
       ]
     },
     {
-      "key": "turnCardAlign",
-      "label": "Turn card alignment",
-      "type": "choice",
-      "default": "auto_fit",
-      "options": [
-        [
-          "auto_fit",
-          "Auto fit plate & center (default)"
-        ],
-        [
-          "center",
-          "Center text inside plate"
-        ],
-        [
-          "left",
-          "Left align (classic)"
-        ]
-      ]
-    },
-    {
-      "key": "turnCardScale",
-      "label": "Turn card size",
-      "type": "choice",
-      "default": "standard",
-      "options": [
-        [
-          "compact",
-          "Compact (85%)"
-        ],
-        [
-          "standard",
-          "Standard (100%)"
-        ],
-        [
-          "large",
-          "Large (115%)"
-        ],
-        [
-          "xlarge",
-          "Extra Large (130%)"
-        ]
-      ]
-    },
-    {
-      "key": "turnCardTextOffsetX",
-      "label": "Turn card text X offset",
-      "type": "number",
-      "unit": "px",
-      "default": 0,
-      "steps": [
-        -80,
-        -40,
-        -20,
-        0,
-        20,
-        40,
-        80
-      ]
-    },
-    {
       "key": "turnCardPlate",
       "label": "Turn card background",
       "type": "choice",
-      "default": "glass_light",
-      "reset": 2,
+      "default": "glass",
       "options": [
         [
-          "glass_light",
-          "Light translucent glass"
-        ],
-        [
-          "glass_frost",
-          "Frosted smoke glass"
-        ],
-        [
           "glass",
-          "Deep translucent glass"
-        ],
-        [
-          "outline_only",
-          "Thin outline border only"
+          "Translucent glass"
         ],
         [
           "none",
@@ -1419,51 +1298,14 @@
       "default": true
     },
     {
-      "key": "etaPillScale",
-      "label": "ETA capsule size",
-      "type": "choice",
-      "default": "standard",
-      "options": [
-        [
-          "compact",
-          "Compact (85%)"
-        ],
-        [
-          "standard",
-          "Standard (100%)"
-        ],
-        [
-          "large",
-          "Large (115%)"
-        ],
-        [
-          "xlarge",
-          "Extra Large (130%)"
-        ]
-      ]
-    },
-    {
       "key": "etaPillPlate",
       "label": "ETA capsule background",
       "type": "choice",
-      "default": "glass_light",
-      "reset": 2,
+      "default": "glass",
       "options": [
         [
-          "glass_light",
-          "Light translucent glass"
-        ],
-        [
-          "glass_frost",
-          "Frosted smoke glass"
-        ],
-        [
           "glass",
-          "Deep translucent glass"
-        ],
-        [
-          "outline_only",
-          "Thin outline border only"
+          "Translucent glass"
         ],
         [
           "none",
@@ -1473,7 +1315,7 @@
     },
     {
       "key": "clusterSpeedOverlay",
-      "label": "Digital speed overlay",
+      "label": "Frameless digital speed overlay",
       "type": "choice",
       "default": "auto",
       "reset": 2,
@@ -1493,122 +1335,18 @@
       ]
     },
     {
-      "key": "speedDisplayOffset",
-      "label": "Speed display offset",
-      "type": "choice",
-      "default": "0",
-      "options": [
-        [
-          "0",
-          "True speed (+0, default)"
-        ],
-        [
-          "oem",
-          "Match BMW OEM (+2.5% +1.5 km/h)"
-        ],
-        [
-          "1",
-          "+1 unit"
-        ],
-        [
-          "2",
-          "+2 units"
-        ],
-        [
-          "3",
-          "+3 units"
-        ],
-        [
-          "4",
-          "+4 units"
-        ],
-        [
-          "5",
-          "+5 units"
-        ],
-        [
-          "6",
-          "+6 units"
-        ],
-        [
-          "-1",
-          "-1 unit"
-        ],
-        [
-          "-2",
-          "-2 units"
-        ]
-      ]
-    },
-    {
-      "key": "speedFontStyle",
-      "label": "Speed font style",
-      "type": "choice",
-      "default": "sport_italic",
-      "options": [
-        [
-          "sport_italic",
-          "Sport italic (default)"
-        ],
-        [
-          "sport_bold",
-          "Sport wide bold"
-        ],
-        [
-          "oem",
-          "Classic BMW OEM"
-        ]
-      ]
-    },
-    {
-      "key": "speedScale",
-      "label": "Speed overlay size",
-      "type": "choice",
-      "default": "standard",
-      "options": [
-        [
-          "compact",
-          "Compact (85%)"
-        ],
-        [
-          "standard",
-          "Standard (100%)"
-        ],
-        [
-          "large",
-          "Large (115%)"
-        ],
-        [
-          "xlarge",
-          "Extra Large (130%)"
-        ]
-      ]
-    },
-    {
       "key": "speedPlate",
       "label": "Speed overlay background",
       "type": "choice",
       "default": "none",
       "options": [
         [
+          "glass",
+          "Translucent glass"
+        ],
+        [
           "none",
           "Frameless (no background)"
-        ],
-        [
-          "glass_light",
-          "Light translucent glass"
-        ],
-        [
-          "glass_frost",
-          "Frosted smoke glass"
-        ],
-        [
-          "glass",
-          "Deep translucent glass"
-        ],
-        [
-          "outline_only",
-          "Thin outline border only"
         ]
       ]
     },
@@ -1712,38 +1450,6 @@
       ]
     },
     {
-      "key": "gearNudgeX",
-      "label": "Gear digit X offset",
-      "type": "number",
-      "unit": "px",
-      "default": 0,
-      "steps": [
-        0,
-        10,
-        20,
-        30,
-        40,
-        60,
-        80,
-        100,
-        120
-      ]
-    },
-    {
-      "key": "gearNudgeY",
-      "label": "Gear digit Y offset",
-      "type": "number",
-      "unit": "px",
-      "default": 0,
-      "steps": [
-        -4,
-        -2,
-        0,
-        2,
-        4
-      ]
-    },
-    {
       "key": "posTarget",
       "label": "Widget to adjust",
       "type": "choice",
@@ -1754,20 +1460,12 @@
           "Top-center iOS turn card"
         ],
         [
-          "turn_card_text",
-          "Turn card text offset"
-        ],
-        [
           "eta_pill",
           "Bottom ETA capsule"
         ],
         [
           "speed_overlay",
           "Digital speed overlay"
-        ],
-        [
-          "gear_d",
-          "Gear digit (next to D)"
         ],
         [
           "cluster_all",

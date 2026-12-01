@@ -262,11 +262,9 @@ function parseTtf(buf) {
     };
 }
 
-function flattenContourToEdges(rawPts, scale, emboldenHalfPx, skewRatio, xStretch) {
+function flattenContourToEdges(rawPts, scale, emboldenHalfPx) {
     const n = rawPts.length;
     if (n < 2) return [];
-    const skew = typeof skewRatio === 'number' && isFinite(skewRatio) ? skewRatio : 0;
-    const xSc = typeof xStretch === 'number' && isFinite(xStretch) && xStretch > 0 ? xStretch : 1;
     // Expand implicit on-curve midpoints between consecutive off-curve control points
     const closed = [];
     for (let i = 0; i < n; i++) {
@@ -290,10 +288,10 @@ function flattenContourToEdges(rawPts, scale, emboldenHalfPx, skewRatio, xStretc
         ordered = closed;
     }
 
-    // Screen space: x right, y down (baseline at y = 0); positive uy is higher up -> skew > 0 slants top right!
+    // Screen space: x right, y down (baseline at y = 0)
     const poly = [];
     const pushPt = (ux, uy) => {
-        poly.push([ux * scale * xSc + uy * scale * skew + emboldenHalfPx, -uy * scale]);
+        poly.push([ux * scale + emboldenHalfPx, -uy * scale]);
     };
 
     let idx = 0;
@@ -307,9 +305,9 @@ function flattenContourToEdges(rawPts, scale, emboldenHalfPx, skewRatio, xStretc
             idx += 1;
         } else {
             const p2 = ordered[(idx + 2) % len];
-            const x0 = p0.x * scale * xSc + p0.y * scale * skew + emboldenHalfPx, y0 = -p0.y * scale;
-            const cx = p1.x * scale * xSc + p1.y * scale * skew + emboldenHalfPx, cy = -p1.y * scale;
-            const x2 = p2.x * scale * xSc + p2.y * scale * skew + emboldenHalfPx, y2 = -p2.y * scale;
+            const x0 = p0.x * scale + emboldenHalfPx, y0 = -p0.y * scale;
+            const cx = p1.x * scale + emboldenHalfPx, cy = -p1.y * scale;
+            const x2 = p2.x * scale + emboldenHalfPx, y2 = -p2.y * scale;
             const chord = Math.hypot(x2 - x0, y2 - y0) + Math.hypot(cx - x0, cy - y0);
             const steps = Math.max(2, Math.min(12, Math.ceil(chord / 2.5)));
             for (let s = 1; s <= steps; s++) {
@@ -333,13 +331,11 @@ function flattenContourToEdges(rawPts, scale, emboldenHalfPx, skewRatio, xStretc
     return edges;
 }
 
-function rasterizeGlyph(ttf, cp, pxSize, emboldenRatio, skewRatio, xStretch) {
+function rasterizeGlyph(ttf, cp, pxSize, emboldenRatio) {
     const gid = ttf.cmapLookup(cp);
     const scale = pxSize / ttf.unitsPerEm;
     const embPx = emboldenRatio ? (pxSize * emboldenRatio) : 0;
-    const xSc = typeof xStretch === 'number' && isFinite(xStretch) && xStretch > 0 ? xStretch : 1;
-    const skewPad = (skewRatio && skewRatio > 0) ? (pxSize * skewRatio * 0.45) : 0;
-    const adv = ttf.advanceUnits(gid) * scale * xSc + embPx + (skewRatio ? pxSize * 0.04 : 0);
+    const adv = ttf.advanceUnits(gid) * scale + embPx;
     const contours = gid ? ttf.decodeContours(gid, 0) : [];
     if (!contours.length) {
         return { w: 0, h: 0, ox: 0, oy: 0, adv, bmp: null };
@@ -347,7 +343,7 @@ function rasterizeGlyph(ttf, cp, pxSize, emboldenRatio, skewRatio, xStretch) {
 
     const allEdges = [];
     for (let i = 0; i < contours.length; i++) {
-        const es = flattenContourToEdges(contours[i], scale, 0, skewRatio, xSc);
+        const es = flattenContourToEdges(contours[i], scale, 0);
         for (let j = 0; j < es.length; j++) allEdges.push(es[j]);
     }
     if (!allEdges.length) {
@@ -369,7 +365,7 @@ function rasterizeGlyph(ttf, cp, pxSize, emboldenRatio, skewRatio, xStretch) {
 
     const ox = Math.floor(minX);
     const oy = Math.floor(minY);
-    const extraW = (embPx > 0 ? Math.ceil(embPx) + 1 : 0) + (skewPad > 0 ? 1 : 0);
+    const extraW = embPx > 0 ? Math.ceil(embPx) + 1 : 0;
     const w = Math.max(1, Math.ceil(maxX) - ox + extraW);
     const h = Math.max(1, Math.ceil(maxY) - oy);
     const SUB_Y = 4;
@@ -581,12 +577,12 @@ function loadCjkVectorTtf(log) {
     return cjkTtf;
 }
 
-function getOrRasterizeGlyph(ttf, fontTag, pxSize, emb, cp, skewRatio, xStretch) {
+function getOrRasterizeGlyph(ttf, fontTag, pxSize, emb, cp) {
     const key = fontTag + ':' + pxSize + ':' + cp;
     const hit = glyphCache.get(key);
     if (hit !== undefined) return hit;
 
-    const g = rasterizeGlyph(ttf, cp, pxSize, emb, skewRatio || 0, xStretch || 1);
+    const g = rasterizeGlyph(ttf, cp, pxSize, emb);
     const scale = pxSize / ttf.unitsPerEm;
     const entry = {
         font: {
@@ -617,20 +613,13 @@ function getDynamicHandle(familyName, pxSize) {
     const ttf = isCjk ? loadCjkVectorTtf(null) : (isLight ? (bmwTtfLg || bmwTtfRg) : bmwTtfRg);
     if (!ttf) return null;
 
-    const emb = familyName === 'sport_bold' ? 0.032
-        : (familyName === 'sport_italic' ? 0.026
-            : (familyName === 'bold' ? 0.011
-                : (familyName === 'num' ? 0.008 : 0)));
-    const skewRatio = familyName === 'sport_italic' ? 0.19 : 0;
-    const xStretch = (familyName === 'sport_italic') ? 0.94
-        : (familyName === 'sport_bold' ? 0.95 : 1);
+    const emb = familyName === 'bold' ? 0.011
+        : (familyName === 'num' ? 0.008 : 0);
     const scale = sz / ttf.unitsPerEm;
     const handle = {
         _vec: familyName,
         _ttf: ttf,
         _emb: emb,
-        _skew: skewRatio,
-        _xStretch: xStretch,
         size: sz,
         ascent: Math.round(ttf.ascent * scale),
         descent: Math.round(-ttf.descent * scale),
@@ -664,8 +653,7 @@ function ensureFontsHooked(fontsMod, log) {
             return ch || origGetFn.call(fontsMod, 'cjk', size, text);
         }
         if (bmwTtfRg) {
-            const fam = (name === 'bold' || name === 'num' || name === 'light' ||
-                name === 'sport_italic' || name === 'sport_bold') ? name : 'label';
+            const fam = (name === 'bold' || name === 'num' || name === 'light') ? name : 'label';
             const h = getDynamicHandle(fam, size);
             if (h) return h;
         }
@@ -681,18 +669,18 @@ function ensureFontsHooked(fontsMod, log) {
             const sz = primaryFont.size;
             let gid = ttf.cmapLookup(cp);
             if (gid !== 0 || cp === 0x20) {
-                return getOrRasterizeGlyph(ttf, primaryFont._vec, sz, primaryFont._emb, cp, primaryFont._skew, primaryFont._xStretch);
+                return getOrRasterizeGlyph(ttf, primaryFont._vec, sz, primaryFont._emb, cp);
             }
             const plain = PLAIN_FALLBACK[cp];
             if (plain && ttf.cmapLookup(plain) !== 0) {
-                return getOrRasterizeGlyph(ttf, primaryFont._vec, sz, primaryFont._emb, plain, primaryFont._skew, primaryFont._xStretch);
+                return getOrRasterizeGlyph(ttf, primaryFont._vec, sz, primaryFont._emb, plain);
             }
             if (cp > 0x7e) {
                 const ct = loadCjkVectorTtf(log);
                 if (ct && ct.cmapLookup(cp) !== 0) {
-                    const cjkEmb = (primaryFont._vec === 'bold' || primaryFont._vec === 'sport_bold') ? 0.005 : 0;
-                    const cjkTag = (primaryFont._vec === 'bold' || primaryFont._vec === 'sport_bold') ? 'cjk_b' : 'cjk';
-                    return getOrRasterizeGlyph(ct, cjkTag, sz, cjkEmb, cp, 0, 1);
+                    const cjkEmb = primaryFont._vec === 'bold' ? 0.005 : 0;
+                    const cjkTag = primaryFont._vec === 'bold' ? 'cjk_b' : 'cjk';
+                    return getOrRasterizeGlyph(ct, cjkTag, sz, cjkEmb, cp);
                 }
                 if (origResolveFn) {
                     const legacy = origResolveFn.call(fontsMod, primaryFont, cp);
@@ -700,7 +688,7 @@ function ensureFontsHooked(fontsMod, log) {
                 }
             }
             if (ttf.cmapLookup(63) !== 0) {
-                return getOrRasterizeGlyph(ttf, primaryFont._vec, sz, primaryFont._emb, 63, primaryFont._skew, primaryFont._xStretch);
+                return getOrRasterizeGlyph(ttf, primaryFont._vec, sz, primaryFont._emb, 63);
             }
             return null;
         }
