@@ -75,6 +75,9 @@ function testActivateAndDeactivateWithExistingLocalConf() {
   assert.ok(updatedLocal.includes('hud_width_pct = 85'), 'preserves hud setting');
   assert.ok(/^\s*fullview_profile\s*=\s*ID7-cockpit\s*$/m.test(updatedLocal));
   assert.ok(/^\s*speed_pod\s*=\s*0\s*$/m.test(updatedLocal));
+  const featuresOut = fs.readFileSync(path.join(wocDir, 'features.conf'), 'utf8');
+  assert.ok(/^\s*hosted_vpp_scale\s*=\s*1\s*$/m.test(featuresOut), 'must enable hosted_vpp_scale in features.conf');
+  assert.ok(/^\s*always_packed\s*=\s*1\s*$/m.test(featuresOut), 'must enable always_packed in features.conf');
 
   // Idempotent second activate must not overwrite .cockpit-bak backup
   fs.writeFileSync(path.join(wocDir, 'waze-on-cluster.local.conf'), updatedLocal + '\nspeed_pod = 0\n', 'utf8');
@@ -84,6 +87,7 @@ function testActivateAndDeactivateWithExistingLocalConf() {
   const deactRes = deactivate({ wocDir, skipSystemctl: true, mockLog });
   assert.ok(deactRes.status.includes('Restored'));
   assert.strictEqual(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.local.conf'), 'utf8'), origLocal);
+  assert.strictEqual(fs.existsSync(path.join(wocDir, 'features.conf')), false, 'must remove generated features.conf on deactivate');
   assert.strictEqual(fs.existsSync(path.join(wocDir, 'vehicles', `${PROFILE_NAME}.conf`)), false);
   assert.strictEqual(fs.existsSync(path.join(wocDir, 'waze-on-cluster.local.conf.cockpit-bak')), false);
   assert.strictEqual(fs.existsSync(path.join(wocDir, 'cockpit-fullview.state.json')), false);
@@ -108,7 +112,12 @@ function testRepairAndRestoreStaleClusterRenderLocalConf() {
   assert.ok(actRes.status.includes('repaired stale cluster-render.local.conf'), 'must report stale cluster-render repair');
   const repaired = fs.readFileSync(path.join(crDir, 'cluster-render.local.conf'), 'utf8');
   assert.ok(/^\s*panel_scene_id\s*=\s*0x010004f8\s*$/m.test(repaired), 'must repair panel_scene_id to 0x010004f8');
+  assert.ok(/^\s*panel_yield_slots\s*=\s*0x202\s*$/m.test(repaired), 'must configure panel_yield_slots = 0x202 for steering-wheel Phone/Media list');
+  assert.ok(/^\s*hud_yield_slots\s*=\s*0x321,0x322\s*$/m.test(repaired), 'must configure hud_yield_slots = 0x321,0x322 for HUD calls/lists');
+  assert.ok(/^\s*panel_linger_ms\s*=\s*300\s*$/m.test(repaired), 'must configure panel_linger_ms = 300 for fast call yield');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'cluster-render.local.conf.cockpit-bak'), 'utf8'), staleCr);
+  const featOpen = fs.readFileSync(path.join(wocDir, 'features.conf'), 'utf8');
+  assert.ok(/^\s*hosted_vpp_scale\s*=\s*1\s*$/m.test(featOpen) && /^\s*always_packed\s*=\s*1\s*$/m.test(featOpen), 'open-source woc without vehicles/ID7.conf must still get features.conf acceleration');
 
   // Idempotent second run must not clobber backup
   activate({ wocDir, crDir, skipSystemctl: true, mockLog });
@@ -118,6 +127,19 @@ function testRepairAndRestoreStaleClusterRenderLocalConf() {
   assert.ok(deactRes.status.includes('Restored'));
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'cluster-render.local.conf'), 'utf8'), staleCr);
   assert.strictEqual(fs.existsSync(path.join(crDir, 'cluster-render.local.conf.cockpit-bak')), false);
+  assert.strictEqual(fs.existsSync(path.join(wocDir, 'features.conf')), false, 'must remove generated features.conf on deactivate');
+
+  // Fresh cluster-render dir without pre-existing cluster-render.local.conf: creates it and removes it cleanly on deactivate
+  const crFreshDir = path.join(tmp, 'cluster-render-fresh');
+  fs.mkdirSync(crFreshDir, { recursive: true });
+  activate({ wocDir, crDir: crFreshDir, skipSystemctl: true, mockLog });
+  const freshConf = fs.readFileSync(path.join(crFreshDir, 'cluster-render.local.conf'), 'utf8');
+  assert.ok(/^\s*panel_yield_slots\s*=\s*0x202\s*$/m.test(freshConf), 'fresh crDir must get panel_yield_slots = 0x202');
+  assert.ok(/^\s*hud_yield_slots\s*=\s*0x321,0x322\s*$/m.test(freshConf), 'fresh crDir must get hud_yield_slots = 0x321,0x322');
+  assert.ok(/^\s*panel_linger_ms\s*=\s*300\s*$/m.test(freshConf), 'fresh crDir must get panel_linger_ms = 300');
+  activate({ wocDir, crDir: crFreshDir, skipSystemctl: true, mockLog }); // idempotent second call
+  deactivate({ wocDir, crDir: crFreshDir, skipSystemctl: true, mockLog });
+  assert.strictEqual(fs.existsSync(path.join(crFreshDir, 'cluster-render.local.conf')), false, 'deactivate must remove newly generated cluster-render.local.conf');
 
   const calls = fs.readFileSync(mockLog, 'utf8').trim().split(/\r?\n/);
   assert.ok(calls.includes('systemctl try-restart cluster-render.service'), 'must try-restart cluster-render.service');
@@ -138,9 +160,9 @@ function testActivateNoOpWhenWazeAbsent() {
 
 function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
-  assert.strictEqual(appJson.requires['cluster-render'], '2.9.8');
-  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.4');
-  assert.strictEqual(appJson.requires['cockpit-fullview'], '1.0.0');
+  assert.strictEqual(appJson.requires['cluster-render'], '2.9.9');
+  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.5');
+  assert.strictEqual(appJson.requires['cockpit-fullview'], '1.1.0');
 
   const dryRes = childProcess.execFileSync(
     process.execPath,
@@ -316,8 +338,8 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   );
 
   const res = patchIdriveApps(idriveRoot);
-  assert.strictEqual(res.clusterRenderVersion, '2.9.8');
-  assert.strictEqual(res.wazeOnClusterVersion, '2.9.4');
+  assert.strictEqual(res.clusterRenderVersion, '2.9.9');
+  assert.strictEqual(res.wazeOnClusterVersion, '2.9.5');
   assert.strictEqual(res.robertnWazeAppVersion, '0.6.17');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'yuv_atlas.cpp'), 'utf8'), origAtlas, 'kit/yuv_atlas.cpp must stay untouched for upstream TraceGpu shader hash parity');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'block_pack.cpp'), 'utf8'), origBlock, 'kit/block_pack.cpp must stay untouched for upstream TraceGpu shader hash parity');
@@ -325,7 +347,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'video_layer.h'), 'utf8').includes('masked_quads_'));
   const vlCppOut = fs.readFileSync(path.join(crDir, 'src', 'video_layer.cpp'), 'utf8');
   assert.ok(vlCppOut.includes('if (ma <= 0.002) discard;'));
-  assert.ok(vlCppOut.includes('smin_m') && vlCppOut.includes('808.0 - 191.2') && vlCppOut.includes('browY = 92.0 + 20.0') && vlCppOut.includes('topY = mix(44.0') && vlCppOut.includes('botY = 632.0 - 24.0') && vlCppOut.includes('dayBoost') && vlCppOut.includes('fSide') && vlCppOut.includes('fTop') && vlCppOut.includes('fBot'));
+  assert.ok(vlCppOut.includes('ax < 620.0 - fPx * 1.4') && vlCppOut.includes('-42.11') && vlCppOut.includes('topY = 86.0 + 26.0 * tTop * tTop') && vlCppOut.includes('botY = 606.0 - 8.0 * tBot * tBot') && vlCppOut.includes('dayBoost') && vlCppOut.includes('fSide') && vlCppOut.includes('fTop') && vlCppOut.includes('fBot'));
   assert.ok(vlCppOut.includes('halfW = 560.0 - 220.0 * aDy') && vlCppOut.includes('sqrt(dy * dy + 0.025)') && !vlCppOut.includes('leftX = 612.0') && vlCppOut.includes('112.0 - wy') && vlCppOut.includes('wy - 608.0'));
   assert.ok(vlCppOut.includes('VideoLayer::set_mask()'));
   const mfOut = fs.readFileSync(path.join(wocDir, 'src', 'map_feed.cpp'), 'utf8');
@@ -408,16 +430,22 @@ function testOverlayRendererFullviewMapHost() {
   const profile = { kind: 'ice', isPhev: false, isCold: false };
   const model = { units, profile, telemetry: { speedKmh: 62, gear: 3 }, efficiency: {} };
 
-  // 1. Default fullview_dials sends mask_mode: 1 inside native video shader (y=0..668) and auto-enables speed overlay
+  // 1a. Cold-boot guard: before hosting state reports 'live', auto redrawn speed stays hidden so OEM speed is not covered
+  r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview_dials' }, 960);
+  assert.strictEqual(r.lastSummary.showClusterSpeed, false, 'cold-boot guard must suppress auto speed before map hosting is live');
+
+  // 1b. Once hosting reports live, default fullview_dials sends cropped 1632x540 (y=76..616) mask_mode: 1 and auto-enables speed overlay
+  r.cr.emit('hosting', 'map', { state: 'live' });
   r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview_dials' }, 1000);
-  assert.strictEqual(calls.hosts.length, 1);
-  assert.strictEqual(calls.hosts[0].into, 'panel');
-  assert.deepStrictEqual(calls.hosts[0].opts, {
-    target: 'map', x: 144, y: 0, w: 1632, h: 668, src_x: 0, src_y: 0, src_w: 1088, src_h: 444, shown: 1, mask_mode: 1, mask_feather: 52
+  assert.ok(calls.hosts.length >= 1);
+  const lastHost = calls.hosts[calls.hosts.length - 1];
+  assert.strictEqual(lastHost.into, 'panel');
+  assert.deepStrictEqual(lastHost.opts, {
+    target: 'map', x: 144, y: 76, w: 1632, h: 540, src_x: 0, src_y: 50, src_w: 1088, src_h: 360, shown: 1, mask_mode: 1, mask_feather: 52
   });
   assert.strictEqual(calls.effects.length, 0, 'video-shader cutout must NOT create any separate effect layer');
   assert.strictEqual(r.lastSummary.bezelMaskMode, 'dials');
-  assert.strictEqual(r.lastSummary.showClusterSpeed, true, 'speed overlay auto-enables in calibrated fullview_dials mode');
+  assert.strictEqual(r.lastSummary.showClusterSpeed, true, 'speed overlay auto-enables in calibrated fullview_dials mode once map is live');
 
   // 2. Legacy fullview normalizes to fullview_dials (mask_mode: 1) and adjusts tight/wide feathering
   r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview', mapBezelFeather: 'tight' }, 1040);

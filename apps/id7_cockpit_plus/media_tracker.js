@@ -382,6 +382,9 @@ class MediaTracker {
         this.coverRev = 0;
         this.coverCache = []; // [{ key, cover }] (keyed strictly by image byte FNV-1a hash!)
         this._coverUpdatedAt = 0;
+        this._coverClearAt = 0;
+        this._hmiEmptySince = 0;
+        this._everActive = false;
         this._chunkState = null; // { id, totalSize, buf, written }
         this._decodeTimer = null;
         this._coverRefetchTimer = null;
@@ -396,7 +399,10 @@ class MediaTracker {
         this.lastBcAt = 0;
         this.lastBcSource = '';
         this.onBcClick = typeof o.onBcClick === 'function' ? o.onBcClick : null;
+        this.onMediaChange = typeof o.onMediaChange === 'function' ? o.onMediaChange : null;
         this._kombiSelBase = null;
+        this._kombiBcBase = null;
+        this._kombiBcSeen = false;
         this._stalkRest = null;
         this._stalkChannels = Object.create(null);
         this._lastTurnSignalAt = 0;
@@ -405,6 +411,12 @@ class MediaTracker {
 
         this._subs = [];
         this._stopped = false;
+    }
+
+    _notifyMediaChange(reason) {
+        if (typeof this.onMediaChange === 'function') {
+            try { this.onMediaChange(reason || 'meta'); } catch (e) { /* ignore listener errors */ }
+        }
     }
 
     _cacheGet(key) {
@@ -423,11 +435,13 @@ class MediaTracker {
         if (!buf || buf.length < 16 || buf.length > MAX_BYTES) return false;
         // Key by FNV-1a byte hash + length so Int64 coverArtId objects or reused IDs NEVER collide!
         const key = fnv1aHex(buf);
+        this._coverClearAt = 0;
         this._coverUpdatedAt = Date.now();
         const cached = this._cacheGet(key);
         if (cached) {
             this.cover = cached;
             this.coverRev++;
+            this._notifyMediaChange('cover');
             return true;
         }
         const seq = ++this._decodeSeq;
@@ -445,6 +459,7 @@ class MediaTracker {
             this.cover = thumb;
             this.coverRev++;
             this._coverUpdatedAt = Date.now();
+            this._notifyMediaChange('cover');
             return true;
         };
         if (syncDecode) return runDecode();
@@ -520,11 +535,13 @@ class MediaTracker {
         const l1 = typeof v.firstLineText === 'string' ? v.firstLineText.replace(/\0/g, '').trim() : '';
         const l2 = typeof v.secondLineText === 'string' ? v.secondLineText.replace(/\0/g, '').trim() : '';
         const l3 = typeof v.thirdLineText === 'string' ? v.thirdLineText.replace(/\0/g, '').trim() : '';
+        const prevThird = this.hmiMainThird;
         if (l3 && l3 !== l1 && l3 !== l2) {
             this.hmiMainThird = cleanMediaText(l3, 160);
         } else if (!l3) {
             this.hmiMainThird = '';
         }
+        if (this.hmiMainThird !== prevThird) this._notifyMediaChange('hmi_main');
     }
 
     feedHmiMetadata(v, nowMs) {
@@ -532,10 +549,17 @@ class MediaTracker {
         const parsed = parseHmiPlayerMetadata(v);
         if (!parsed) return;
         if (parsed.empty) {
-            this.hmiMeta = null;
+            if (!this._hmiEmptySince) this._hmiEmptySince = now;
+            if (now - this._hmiEmptySince >= 5000) {
+                this.hmiMeta = null;
+            }
             return;
         }
+        this._hmiEmptySince = 0;
+        this._everActive = true;
         const prevKey = this.hmiMeta ? (this.hmiMeta.title + '|' + this.hmiMeta.artist) : '';
+        const prevArtist = this.hmiMeta ? (this.hmiMeta.artist || '') : '';
+        const prevTrackId = this.hmiMeta ? this.hmiMeta.trackId : null;
         const nextKey = parsed.title + '|' + parsed.artist;
         this.hmiMeta = parsed;
         this.source = 'HMI';
@@ -545,12 +569,17 @@ class MediaTracker {
             this.mpMeta.title !== parsed.title) {
             this.mpMeta = null;
         }
-        if (prevKey && prevKey !== nextKey) {
+        const trackIdChanged = parsed.trackId !== null && prevTrackId !== null && parsed.trackId !== prevTrackId;
+        const isLyricOnlyUpdate = !trackIdChanged && Boolean(prevArtist && parsed.artist === prevArtist);
+        if (prevKey && prevKey !== nextKey && !isLyricOnlyUpdate) {
             this.time = null;
             this.trackSinceMs = now;
             this._scheduleCoverRefetch();
         } else if (!this.trackSinceMs) {
             this.trackSinceMs = now;
+        }
+        if (prevKey !== nextKey) {
+            this._notifyMediaChange('hmi_meta');
         }
     }
 
@@ -577,12 +606,13 @@ class MediaTracker {
         if (!chunk || chunk.length === 0 || totalSize <= 0) {
             if (totalSize === 0) {
                 this._chunkState = null;
-                this.cover = null;
-                this.coverRev++;
-                this._coverUpdatedAt = Date.now();
+                if (!this._coverClearAt) {
+                    this._coverClearAt = Date.now() + 5000;
+                }
             }
             return false;
         }
+        this._coverClearAt = 0;
         if (totalSize > MAX_BYTES) return false;
 
         if (offset === 0 && chunk.length >= totalSize) {
@@ -639,13 +669,16 @@ class MediaTracker {
         const now = typeof nowMs === 'number' ? nowMs : Date.now();
         const parsed = parseMediaPlayerMetadata(v);
         const prevTrack = this.mpMeta ? (this.mpMeta.title + '|' + this.mpMeta.artist) : '';
+        const prevArtist = this.mpMeta ? (this.mpMeta.artist || '') : '';
         this.mpMeta = parsed;
         if (!parsed) return;
+        this._everActive = true;
         this.mpUpdatedAt = now;
         if (!this.source) this.source = 'CarPlay';
         const nextTrack = parsed.title + '|' + parsed.artist;
         const trackChanged = Boolean(prevTrack && prevTrack !== nextTrack);
-        if (trackChanged) {
+        const isLyricOnlyUpdate = Boolean(prevArtist && parsed.artist === prevArtist);
+        if (trackChanged && !isLyricOnlyUpdate) {
             this.time = null;
             this.trackSinceMs = now;
         } else if (!this.trackSinceMs) {
@@ -653,8 +686,11 @@ class MediaTracker {
         }
         if (parsed.coverFile) {
             this._loadCoverFile(parsed.coverFile);
-        } else if (trackChanged) {
+        } else if (trackChanged && !isLyricOnlyUpdate) {
             this._scheduleCoverRefetch();
+        }
+        if (prevTrack !== nextTrack) {
+            this._notifyMediaChange('mp_meta');
         }
     }
 
@@ -668,7 +704,7 @@ class MediaTracker {
     triggerBcClick(reason, nowMs) {
         const now = typeof nowMs === 'number' ? nowMs : Date.now();
         const src = reason || 'bc';
-        const minGapMs = (this.lastBcSource && this.lastBcSource !== src) ? 420 : 160;
+        const minGapMs = (this.lastBcSource && this.lastBcSource !== src) ? 650 : 160;
         if (this.lastBcAt > 0 && now - this.lastBcAt < minGapMs) return false;
         this.lastBcAt = now;
         this.bcClicks++;
@@ -688,8 +724,24 @@ class MediaTracker {
         const c2 = typeof v.statusActivationInstrumentPackBC === 'number' && v.statusActivationInstrumentPackBC < 2147483647
             ? v.statusActivationInstrumentPackBC : null;
         if (c1 === null && c2 === null) return false;
-        const sig = String(c1) + ':' + String(c2);
-        this.rawKombiSel = sig;
+        this.rawKombiSel = String(c1) + ':' + String(c2);
+        // Track statusActivationInstrumentPackBC (c2) exclusively whenever available:
+        // statusActivationInstrumentPackContent (c1) changes automatically while driving
+        // (drive mode banners, ACC, nav popups, Check Control) without pressing the BC button!
+        if (c2 !== null) {
+            this._kombiBcSeen = true;
+            if (this._kombiBcBase === null) {
+                this._kombiBcBase = c2;
+                return false;
+            }
+            if (c2 !== this._kombiBcBase) {
+                this._kombiBcBase = c2;
+                return this.triggerBcClick('kombi_sel', nowMs);
+            }
+            return false;
+        }
+        if (this._kombiBcSeen) return false;
+        const sig = String(c1);
         if (this._kombiSelBase === null) {
             this._kombiSelBase = sig;
             return false;
@@ -709,41 +761,41 @@ class MediaTracker {
     feedStalk(v, nowMs, channel) {
         const now = typeof nowMs === 'number' ? nowMs : Date.now();
         const raw = isObj(v) ? v.operationColumnStalks : v;
-        if (typeof raw !== 'number' || !isFinite(raw) || raw === 255) return false;
+        if (typeof raw !== 'number' || !isFinite(raw) || raw < 0 || raw >= 255) return false;
         this.rawStalk = raw;
         const chKey = channel || 'default';
+        // Real BMW iDrive 7 (KOMBI4) hardware-verified bitmask on de.bmw.body.Light.IndicatorSteeringColumn:
+        //   0x01 (1) = turn left, 0x02 (2) = turn right, 0x04 (4) = high-beam flash (Lichthupe),
+        //   0x08 (8) = steady high beam, 0x40 (64) = BC button!
+        const bcPressed = (raw & 0x40) !== 0;
         let st = this._stalkChannels[chKey];
         if (!st) {
-            st = { rest: raw, downVal: null, downAt: 0 };
+            st = { bcDown: bcPressed, downAt: bcPressed ? now : 0 };
             this._stalkChannels[chKey] = st;
             this._stalkRest = raw;
             return false;
         }
-        // Ignore changes coinciding with turn-signal actuation
-        if (now - this._lastTurnSignalAt < 320) {
-            st.downVal = null;
-            st.rest = raw;
-            this._stalkRest = raw;
-            return false;
+        // Ignore if HBA button is actively pressed on the same event object
+        if (isObj(v)) {
+            const hba = String(v.statusPushButtonMainBeamAssistant || '').toUpperCase();
+            if (hba && /GEDRUECKT|PRESSED|ACTIVE|ON/.test(hba) && !/KEINE|NOT|INACTIVE|OFF/.test(hba)) {
+                st.bcDown = false;
+                return false;
+            }
         }
-        if (raw !== st.rest) {
-            if (st.downVal === null) {
-                st.downVal = raw;
+        if (bcPressed) {
+            if (!st.bcDown) {
+                st.bcDown = true;
                 st.downAt = now;
-            } else if (now - st.downAt > 1500) {
-                // Sustained new stalk position (e.g. steady high-beam lever), adopt as new rest
-                st.rest = raw;
-                st.downVal = null;
-                this._stalkRest = raw;
             }
             return false;
         }
-        // Returned to resting value: if it was a momentary <=1200ms button pulse, count as BC click!
-        if (st.downVal !== null) {
+        // BC bit (0x40) released: short tap (<= 1200ms) counts as BC click; long press (> 1200ms trip reset) ignored
+        if (st.bcDown) {
             const heldMs = now - st.downAt;
-            st.downVal = null;
-            if (heldMs >= 0 && heldMs <= 1200 && now - this._lastTurnSignalAt >= 320) {
-                return this.triggerBcClick('stalk_bc', now);
+            st.bcDown = false;
+            if (heldMs >= 0 && heldMs <= 1200) {
+                return this.triggerBcClick('stalk_' + chKey, now);
             }
         }
         return false;
@@ -768,6 +820,7 @@ class MediaTracker {
         const elapsedSec = ((now / 1000) % totalSec);
         return {
             active: true,
+            everActive: true,
             playing: true,
             source: 'CarPlay',
             title: 'Midnight City',
@@ -792,6 +845,16 @@ class MediaTracker {
     snapshot(nowMs, isDemo) {
         const now = typeof nowMs === 'number' ? nowMs : Date.now();
         if (isDemo) return this.demoSnapshot(now);
+        if (this._hmiEmptySince && now - this._hmiEmptySince >= 5000) {
+            this.hmiMeta = null;
+            this._hmiEmptySince = 0;
+        }
+        if (this._coverClearAt && now >= this._coverClearAt) {
+            this._coverClearAt = 0;
+            this.cover = null;
+            this.coverRev++;
+            this._coverUpdatedAt = now;
+        }
 
         let title = '';
         let artist = '';
@@ -819,11 +882,15 @@ class MediaTracker {
             artist = m.artist || m.album || '';
         }
 
-        const key = title + '|' + artist;
-        if (key && key !== this.trackKey) {
-            this.trackKey = key;
-            this.trackSinceMs = now;
-        } else if (!key) {
+        const trackIdent = (h && h.trackId !== null && h.trackId !== undefined)
+            ? ('ID:' + h.trackId)
+            : (artist ? ('A:' + artist) : ('T:' + title));
+        if (title && trackIdent !== this.trackKey) {
+            if (this.trackKey || !this.trackSinceMs) {
+                this.trackSinceMs = now;
+            }
+            this.trackKey = trackIdent;
+        } else if (!title) {
             this.trackKey = '';
         }
 
@@ -832,6 +899,7 @@ class MediaTracker {
 
         return {
             active,
+            everActive: Boolean(this._everActive || active),
             playing: this.playing,
             source: this.source || (m ? 'CarPlay' : ''),
             title,
@@ -960,7 +1028,7 @@ function resolveRightWidgetPage(settingsObj, media, isCharging, bcBase) {
     if (allowTpms) enabled.push('tpms');
     if (!enabled.length) return 'off';
 
-    const activeEnabled = (!isCharging && allowMedia && !(media && media.active) && enabled.length > 1)
+    const activeEnabled = (!isCharging && allowMedia && !(media && (media.active || media.everActive)) && enabled.length > 1)
         ? enabled.filter((p) => p !== 'media')
         : enabled;
     const cycle = activeEnabled.concat(['off']);

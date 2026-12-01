@@ -262,9 +262,11 @@ function parseTtf(buf) {
     };
 }
 
-function flattenContourToEdges(rawPts, scale, emboldenHalfPx) {
+function flattenContourToEdges(rawPts, scale, emboldenHalfPx, skewRatio, xStretch) {
     const n = rawPts.length;
     if (n < 2) return [];
+    const skew = typeof skewRatio === 'number' && isFinite(skewRatio) ? skewRatio : 0;
+    const xSc = typeof xStretch === 'number' && isFinite(xStretch) && xStretch > 0 ? xStretch : 1;
     // Expand implicit on-curve midpoints between consecutive off-curve control points
     const closed = [];
     for (let i = 0; i < n; i++) {
@@ -288,10 +290,10 @@ function flattenContourToEdges(rawPts, scale, emboldenHalfPx) {
         ordered = closed;
     }
 
-    // Screen space: x right, y down (baseline at y = 0)
+    // Screen space: x right, y down (baseline at y = 0); positive uy is higher up -> skew > 0 slants top right!
     const poly = [];
     const pushPt = (ux, uy) => {
-        poly.push([ux * scale + emboldenHalfPx, -uy * scale]);
+        poly.push([ux * scale * xSc + uy * scale * skew + emboldenHalfPx, -uy * scale]);
     };
 
     let idx = 0;
@@ -305,9 +307,9 @@ function flattenContourToEdges(rawPts, scale, emboldenHalfPx) {
             idx += 1;
         } else {
             const p2 = ordered[(idx + 2) % len];
-            const x0 = p0.x * scale + emboldenHalfPx, y0 = -p0.y * scale;
-            const cx = p1.x * scale + emboldenHalfPx, cy = -p1.y * scale;
-            const x2 = p2.x * scale + emboldenHalfPx, y2 = -p2.y * scale;
+            const x0 = p0.x * scale * xSc + p0.y * scale * skew + emboldenHalfPx, y0 = -p0.y * scale;
+            const cx = p1.x * scale * xSc + p1.y * scale * skew + emboldenHalfPx, cy = -p1.y * scale;
+            const x2 = p2.x * scale * xSc + p2.y * scale * skew + emboldenHalfPx, y2 = -p2.y * scale;
             const chord = Math.hypot(x2 - x0, y2 - y0) + Math.hypot(cx - x0, cy - y0);
             const steps = Math.max(2, Math.min(12, Math.ceil(chord / 2.5)));
             for (let s = 1; s <= steps; s++) {
@@ -331,11 +333,13 @@ function flattenContourToEdges(rawPts, scale, emboldenHalfPx) {
     return edges;
 }
 
-function rasterizeGlyph(ttf, cp, pxSize, emboldenRatio) {
+function rasterizeGlyph(ttf, cp, pxSize, emboldenRatio, skewRatio, xStretch) {
     const gid = ttf.cmapLookup(cp);
     const scale = pxSize / ttf.unitsPerEm;
     const embPx = emboldenRatio ? (pxSize * emboldenRatio) : 0;
-    const adv = ttf.advanceUnits(gid) * scale + embPx;
+    const xSc = typeof xStretch === 'number' && isFinite(xStretch) && xStretch > 0 ? xStretch : 1;
+    const skewPad = (skewRatio && skewRatio > 0) ? (pxSize * skewRatio * 0.45) : 0;
+    const adv = ttf.advanceUnits(gid) * scale * xSc + embPx + (skewRatio ? pxSize * 0.04 : 0);
     const contours = gid ? ttf.decodeContours(gid, 0) : [];
     if (!contours.length) {
         return { w: 0, h: 0, ox: 0, oy: 0, adv, bmp: null };
@@ -343,7 +347,7 @@ function rasterizeGlyph(ttf, cp, pxSize, emboldenRatio) {
 
     const allEdges = [];
     for (let i = 0; i < contours.length; i++) {
-        const es = flattenContourToEdges(contours[i], scale, 0);
+        const es = flattenContourToEdges(contours[i], scale, 0, skewRatio, xSc);
         for (let j = 0; j < es.length; j++) allEdges.push(es[j]);
     }
     if (!allEdges.length) {
@@ -365,7 +369,7 @@ function rasterizeGlyph(ttf, cp, pxSize, emboldenRatio) {
 
     const ox = Math.floor(minX);
     const oy = Math.floor(minY);
-    const extraW = embPx > 0 ? Math.ceil(embPx) + 1 : 0;
+    const extraW = (embPx > 0 ? Math.ceil(embPx) + 1 : 0) + (skewPad > 0 ? 1 : 0);
     const w = Math.max(1, Math.ceil(maxX) - ox + extraW);
     const h = Math.max(1, Math.ceil(maxY) - oy);
     const SUB_Y = 4;
@@ -577,12 +581,55 @@ function loadCjkVectorTtf(log) {
     return cjkTtf;
 }
 
-function getOrRasterizeGlyph(ttf, fontTag, pxSize, emb, cp) {
+const SPORT_FONT_B64 = 'nZbLqiQ3DIZfJdRah1hXy/0qRS8GAgmEQDZZDfPuQb5INZyBkNl9NCr716+L++v1z/XC1hpcXw78dr0+OOD36/X1atfr7jzgvm9EBTUEfMONOEBHgxZsAkZj8eDJEWNDikkAyRfjgLHCtSvYOkXFAiNAdNEb7psbgbLO30kcUBcL9+KBO+b9fsOF1+tmt5BMqudQSwod2pYWbSCjV8DKjtnAeJwDaXqAcaA4l5zxkOYMoivXUYjYwXgLcCtmB/IlgXgUE2ZW6pRspBDWTm5pFLZMqtsxUui4K5aeOwH7+l4MN8/kOJJrOpMjBW7LDefEYSCNtuterD3T74WjVdGtWH2kGHXNBpCWDYBUeR2KtjlVbrx56pbrddtoszGp5z0czbOZBIFs/+4jWVhBx86iUenlh95e8aZaLATYZcWYFWtqZivsFRH+bBTP81AGWMustMbtuw43AibLUm5EaqC7LTw86I/B2+yYpflullxBCHedHkz+6LqfGNqwMXt12LNkVnNk/TlHUtwHyBkS9eLW/3/Tz+k7tY3pmxxbhcyAc6u0x1Z5sOqOmeJ79Bv5FN+0PKWRwiTrLlhOcwVHrU9C6Jvn6R7WSPu0ZmeBz5rV+UWu2XPS0OJnxaj95JqNXXaGvD849920sLfcEN8v5gfbiZlJjln/tWqkxqu3mgZ6bI/nJsHx6MTaHr22h+T2qDKEjJSV2yPEj/5oOQK2PZjGxd6fr8rH9bpFpvjYniTbFEpUB5b9bWub57d/Ru+0+SJx1N1lG91Amu0vFGTvJENLZunAeNLxXCyS80CKgL5z4R+4gGRg24Zxbp+6/oqCrB3a4yX0fX90176SykxziGf1vLjJktE0avPxyAgKVw8jf1Y4HESXJ923jCnw1/mUz6HjuGaniX3AnpBo4kXUxg6Yn/4RnnP/5PmoPHX0Yh4/8JaHlnJvxf/lM8a+KqP/DjE213q0dF7qCLgXdTw4iLSa2Rjc84Hs54GsKW6Sntcfm1D1gZq6kjHuVN7K8Dgcc49UScVjJX0nTslCfcfMXH6Zzdzgfr+/ffsX';
+let sportTtf = null;
+let sportTried = false;
+
+function loadSportVectorTtf() {
+    if (sportTried) return sportTtf;
+    sportTried = true;
+    try {
+        const raw = zlib.inflateRawSync(Buffer.from(SPORT_FONT_B64, 'base64')).toString('utf8');
+        const obj = JSON.parse(raw);
+        if (!obj || !obj.g) return null;
+        const map = Object.create(null);
+        const keys = Object.keys(obj.g);
+        for (let i = 0; i < keys.length; i++) {
+            const ch = keys[i];
+            const cp = ch.charCodeAt(0);
+            const entry = obj.g[ch];
+            const adv = Number(entry[0]) || 0;
+            const rawCs = Array.isArray(entry[1]) ? entry[1] : [];
+            const contours = rawCs.map((c) => c.map((p) => ({ x: p[0], y: p[1], on: Boolean(p[2]) })));
+            map[cp] = { adv, contours };
+        }
+        sportTtf = {
+            unitsPerEm: Number(obj.u) || 1000,
+            numGlyphs: keys.length,
+            ascent: Number(obj.a) || 1000,
+            descent: typeof obj.d === 'number' ? obj.d : -300,
+            cmapLookup(cp) {
+                return Object.prototype.hasOwnProperty.call(map, cp) ? cp : 0;
+            },
+            advanceUnits(gid) {
+                return map[gid] ? map[gid].adv : 0;
+            },
+            decodeContours(gid) {
+                return map[gid] ? map[gid].contours : [];
+            },
+        };
+    } catch (e) {
+        sportTtf = null;
+    }
+    return sportTtf;
+}
+
+function getOrRasterizeGlyph(ttf, fontTag, pxSize, emb, cp, skewRatio, xStretch) {
     const key = fontTag + ':' + pxSize + ':' + cp;
     const hit = glyphCache.get(key);
     if (hit !== undefined) return hit;
 
-    const g = rasterizeGlyph(ttf, cp, pxSize, emb);
+    const g = rasterizeGlyph(ttf, cp, pxSize, emb, skewRatio || 0, xStretch || 1);
     const scale = pxSize / ttf.unitsPerEm;
     const entry = {
         font: {
@@ -604,22 +651,32 @@ function getOrRasterizeGlyph(ttf, fontTag, pxSize, emb, cp) {
 }
 
 function getDynamicHandle(familyName, pxSize) {
+    const canonFam = (familyName === 'sport' || familyName === 'sport_italic' || familyName === 'sport_bold')
+        ? 'sport' : familyName;
     const sz = Math.max(8, Math.round(pxSize));
-    const key = familyName + ':' + sz;
+    const key = canonFam + ':' + sz;
     if (dynHandleCache[key]) return dynHandleCache[key];
 
-    const isLight = familyName === 'light';
-    const isCjk = familyName === 'cjk';
-    const ttf = isCjk ? loadCjkVectorTtf(null) : (isLight ? (bmwTtfLg || bmwTtfRg) : bmwTtfRg);
+    const isSport = canonFam === 'sport';
+    const isLight = canonFam === 'light';
+    const isCjk = canonFam === 'cjk';
+    const ttf = isSport
+        ? loadSportVectorTtf()
+        : (isCjk ? loadCjkVectorTtf(null) : (isLight ? (bmwTtfLg || bmwTtfRg) : bmwTtfRg));
     if (!ttf) return null;
 
-    const emb = familyName === 'bold' ? 0.011
-        : (familyName === 'num' ? 0.008 : 0);
+    const emb = isSport ? 0
+        : (canonFam === 'bold' ? 0.011
+            : (canonFam === 'num' ? 0.008 : 0));
+    const skewRatio = 0;
+    const xStretch = 1;
     const scale = sz / ttf.unitsPerEm;
     const handle = {
-        _vec: familyName,
+        _vec: canonFam,
         _ttf: ttf,
         _emb: emb,
+        _skew: skewRatio,
+        _xStretch: xStretch,
         size: sz,
         ascent: Math.round(ttf.ascent * scale),
         descent: Math.round(-ttf.descent * scale),
@@ -627,8 +684,8 @@ function getDynamicHandle(familyName, pxSize) {
         atlasH: 0,
         alpha: EMPTY_ALPHA,
         glyphs: Object.create(null),
-        family: familyName,
-        cacheKey: 'vec_' + familyName + '_' + sz,
+        family: canonFam,
+        cacheKey: 'vec_' + canonFam + '_' + sz,
     };
     dynHandleCache[key] = handle;
     return handle;
@@ -648,6 +705,10 @@ function ensureFontsHooked(fontsMod, log) {
         if (name === 'cyrillic' || name === 'gear') {
             return origGetFn.call(fontsMod, name, size, text);
         }
+        if (name === 'sport' || name === 'sport_italic' || name === 'sport_bold') {
+            const sh = getDynamicHandle('sport', size);
+            if (sh) return sh;
+        }
         if (name === 'cjk') {
             const ch = getDynamicHandle('cjk', size);
             return ch || origGetFn.call(fontsMod, 'cjk', size, text);
@@ -663,24 +724,27 @@ function ensureFontsHooked(fontsMod, log) {
     fontsMod.resolveGlyph = function (primaryFont, cp) {
         if (!primaryFont) return null;
 
-        // 1. Dynamic 1:1 native-pixel vector font handle (BMWTARG / BMWTALG / Vector CJK)
+        // 1. Dynamic 1:1 native-pixel vector font handle (YouSheBiaoTiHei / BMWTARG / BMWTALG / Vector CJK)
         if (primaryFont._vec && primaryFont._ttf) {
             const ttf = primaryFont._ttf;
             const sz = primaryFont.size;
             let gid = ttf.cmapLookup(cp);
             if (gid !== 0 || cp === 0x20) {
-                return getOrRasterizeGlyph(ttf, primaryFont._vec, sz, primaryFont._emb, cp);
+                return getOrRasterizeGlyph(ttf, primaryFont._vec, sz, primaryFont._emb, cp, primaryFont._skew, primaryFont._xStretch);
             }
             const plain = PLAIN_FALLBACK[cp];
             if (plain && ttf.cmapLookup(plain) !== 0) {
-                return getOrRasterizeGlyph(ttf, primaryFont._vec, sz, primaryFont._emb, plain);
+                return getOrRasterizeGlyph(ttf, primaryFont._vec, sz, primaryFont._emb, plain, primaryFont._skew, primaryFont._xStretch);
+            }
+            if (primaryFont._vec === 'sport' && bmwTtfRg && bmwTtfRg.cmapLookup(cp) !== 0) {
+                return getOrRasterizeGlyph(bmwTtfRg, 'num', sz, 0.008, cp, 0, 1);
             }
             if (cp > 0x7e) {
                 const ct = loadCjkVectorTtf(log);
                 if (ct && ct.cmapLookup(cp) !== 0) {
                     const cjkEmb = primaryFont._vec === 'bold' ? 0.005 : 0;
                     const cjkTag = primaryFont._vec === 'bold' ? 'cjk_b' : 'cjk';
-                    return getOrRasterizeGlyph(ct, cjkTag, sz, cjkEmb, cp);
+                    return getOrRasterizeGlyph(ct, cjkTag, sz, cjkEmb, cp, 0, 1);
                 }
                 if (origResolveFn) {
                     const legacy = origResolveFn.call(fontsMod, primaryFont, cp);
@@ -688,7 +752,7 @@ function ensureFontsHooked(fontsMod, log) {
                 }
             }
             if (ttf.cmapLookup(63) !== 0) {
-                return getOrRasterizeGlyph(ttf, primaryFont._vec, sz, primaryFont._emb, 63);
+                return getOrRasterizeGlyph(ttf, primaryFont._vec, sz, primaryFont._emb, 63, primaryFont._skew, primaryFont._xStretch);
             }
             return null;
         }

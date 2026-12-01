@@ -351,7 +351,11 @@ function inBox(x, y, box) {
                 profile: scenarios[si].profile,
                 telemetry: scenarios[si].telemetry,
                 efficiency: scenarios[si].efficiency,
-            }, { enabled: true, gearDisplay: 'next_to_d' }, 3000);
+            }, {
+                enabled: true, gearDisplay: 'next_to_d',
+                belowSpeedLine1: 'efficiency', belowSpeedLine2: 'power',
+                hudLine1: 'efficiency_gear', hudLine2: 'power', hudLine3: 'brake',
+            }, 3000);
 
             assert.strictEqual(r.lastSummary.cornerRightMode, 'soc12', 'corner_right must auto-select 12V % now that PHEV HV SoC overlays the HV battery gauge');
             assert.strictEqual(r.layers.hv_soc_gauge.visible, true, 'PHEV must display hv_soc_gauge over the bottom-right HV battery gauge');
@@ -731,7 +735,12 @@ function inBox(x, y, box) {
         const rDefault = new OverlayRenderer({ ClusterRender: CustomCR, socketPath: sockPath, confDir, wazeStatusPath: wazeFile, allowPanel: false });
         rDefault.connect();
         await wait(60);
-        rDefault.render(modelA, { enabled: true, gearDisplay: 'next_to_d' }, 5000);
+        const fullCfg = {
+            enabled: true, gearDisplay: 'next_to_d',
+            belowSpeedLine1: 'efficiency', belowSpeedLine2: 'power',
+            hudLine1: 'efficiency_gear', hudLine2: 'power', hudLine3: 'brake',
+        };
+        rDefault.render(modelA, fullCfg, 5000);
         await wait(60);
 
         assert.strictEqual(recorded.layers.filter((l) => l.target === 'panel' && (!l.kind || l.kind === 'image')).length, 7, 'when crHostMask is absent, fullview_dials falls back to native and activates 5 outer zones + hv_soc_gauge + right_widget (auto-hiding speed)');
@@ -740,18 +749,18 @@ function inBox(x, y, box) {
         assert(rDefault.pixelBytesTotal() < 3.5 * 1024 * 1024);
 
         const firstFrames = recorded.frames.length;
-        rDefault.render(modelA, { enabled: true, gearDisplay: 'next_to_d' }, 5250);
+        rDefault.render(modelA, fullCfg, 5250);
         await wait(40);
         assert.strictEqual(recorded.frames.length, firstFrames, 'identical render must send zero frames');
 
         modelA.telemetry.gear = 6;
-        rDefault.render(modelA, { enabled: true, gearDisplay: 'next_to_d' }, 5500);
+        rDefault.render(modelA, fullCfg, 5500);
         await wait(40);
         assert.strictEqual(recorded.frames.length, firstFrames + 2);
 
         // Retired clusterSlotMode ('auto'/'map_only') always keeps full panel & right_widget enabled
         fs.writeFileSync(wazeFile, JSON.stringify({ state: 'showing', target: 'map' }));
-        rDefault.render(modelA, { enabled: true, clusterSlotMode: 'map_only', gearDisplay: 'next_to_d' }, 5800);
+        rDefault.render(modelA, Object.assign({}, fullCfg, { clusterSlotMode: 'map_only' }), 5800);
         await wait(30);
         assert.strictEqual(rDefault.lastSummary.clusterSlotMode, 'panel_only');
         assert.strictEqual(rDefault.lastSummary.panelAllowed, true, 'retired clusterSlotMode must keep full panel 0x203 active');
@@ -766,7 +775,7 @@ function inBox(x, y, box) {
 
         // Phase A3: HUD navigation auto-yield -> active route unmaps hud_main (0x323) so KOMBI4 restores BMW HUD directions (0x300)
         modelA.telemetry.navRouteActive = true;
-        rDefault.render(modelA, { enabled: true, hudNavMode: 'yield_route', gearDisplay: 'next_to_d' }, 6300);
+        rDefault.render(modelA, Object.assign({}, fullCfg, { hudNavMode: 'yield_route' }), 6300);
         await wait(30);
         assert.strictEqual(rDefault.lastSummary.hudYieldedToNav, true);
         assert.strictEqual(rDefault.layers.hud_main.visible, false, 'HUD must yield 0x323 during active navigation route');
@@ -787,7 +796,7 @@ function inBox(x, y, box) {
         const rConflict = new OverlayRenderer({ ClusterRender: CustomCR, socketPath: sockPath, confDir, wazeStatusPath: wazeFile, allowPanel: false });
         rConflict.connect();
         await wait(60);
-        rConflict.render(modelA, { enabled: true, clusterSlotMode: 'panel_only', gearDisplay: 'next_to_d' }, 7000);
+        rConflict.render(modelA, Object.assign({}, fullCfg, { clusterSlotMode: 'panel_only' }), 7000);
         await wait(60);
         assert.strictEqual(recorded.layers.some((l) => l.target === 'panel'), false, 'must NOT map panel onto slot 0x202');
         assert.strictEqual(recorded.layers.some((l) => l.target === 'hud'), true);
@@ -1219,7 +1228,8 @@ function inBox(x, y, box) {
             telemetry: { speedKmh: 45, rpm: 0, hvKw: 10.2, soc: 70, stage: 'D', program: 'D', gear: 4, hudNav: nt.snapshot(wNow, mNow) },
         };
         assert.strictEqual(baseModel.telemetry.hudNav.show.exitBadge, '14B', 'DescriptionElement.icon.text must extract highway exit number 14B');
-        r.render(baseModel, { enabled: true, hudNavMode: 'own_nav_minimap' }, wNow);
+        const hudNavCfg = { enabled: true, hudNavMode: 'own_nav_minimap', hudLine1: 'efficiency_gear', hudLine2: 'power', hudLine3: 'brake' };
+        r.render(baseModel, hudNavCfg, wNow);
         assert.strictEqual(r.lastSummary.hudYieldedToNav, false, '40 ft turn without mini-map must NOT hide HUD');
         assert.strictEqual(r.lastSummary.showHudRoad, true, 'active road + exitBadge must enable full-width top hud_road banner');
         assert.strictEqual(r.layers.hud_road.visible, true);
@@ -1265,7 +1275,7 @@ function inBox(x, y, box) {
         baseModel.telemetry.hudNav = nt.snapshot(wNow, mNow);
         assert.strictEqual(baseModel.telemetry.hudNav.hasLanes, true);
         assert.strictEqual(baseModel.telemetry.hudNav.miniMapActive, false);
-        r.render(baseModel, { enabled: true, hudNavMode: 'own_nav_minimap' }, wNow);
+        r.render(baseModel, hudNavCfg, wNow);
         assert.strictEqual(r.layers.hud_main.visible, true);
         assert.strictEqual(r.layers.hud_nav.visible, true);
 
@@ -1275,7 +1285,7 @@ function inBox(x, y, box) {
         baseModel.telemetry.hudNav = nt.snapshot(wNow, mNow);
         assert.strictEqual(baseModel.telemetry.hudNav.miniMapActive, true);
         assert.strictEqual(baseModel.telemetry.hudNav.miniMapReason, 'lanes_to_minimap');
-        r.render(baseModel, { enabled: true, hudNavMode: 'own_nav_minimap' }, wNow);
+        r.render(baseModel, hudNavCfg, wNow);
         assert.strictEqual(r.lastSummary.hudYieldedToNav, true);
         assert.strictEqual(r.layers.hud_main.visible, false, 'HUD metrics must yield for intersection mini-map');
         assert.strictEqual(r.layers.hud_nav.visible, false, 'HUD nav must yield for intersection mini-map');
@@ -1298,7 +1308,7 @@ function inBox(x, y, box) {
         }, mNow, mNow - 20);
         baseModel.telemetry.hudNav = nt.snapshot(wNow, mNow);
         assert.strictEqual(baseModel.telemetry.hudNav.miniMapActive, false, 'mini-map state must clear after turn completes');
-        r.render(baseModel, { enabled: true, hudNavMode: 'own_nav_minimap' }, wNow);
+        r.render(baseModel, hudNavCfg, wNow);
         assert.strictEqual(r.layers.hud_main.visible, true);
         assert.strictEqual(r.layers.hud_nav.visible, true);
 
@@ -1308,7 +1318,7 @@ function inBox(x, y, box) {
         baseModel.telemetry.hudNav = nt.snapshot(wNow, mNow);
         assert.strictEqual(baseModel.telemetry.hudNav.miniMapActive, true);
         assert.strictEqual(baseModel.telemetry.hudNav.miniMapReason, 'dcsm_0x1000200');
-        r.render(baseModel, { enabled: true, hudNavMode: 'own_nav_minimap' }, wNow);
+        r.render(baseModel, hudNavCfg, wNow);
         assert.strictEqual(r.layers.hud_main.visible, false);
 
         // First-party BMW GuidanceRenderedContent (service 64284):
@@ -1328,7 +1338,7 @@ function inBox(x, y, box) {
         baseModel.telemetry.hudNav = nt.snapshot(wNow, mNow);
         assert.strictEqual(baseModel.telemetry.hudNav.miniMapActive, true);
         assert.strictEqual(baseModel.telemetry.hudNav.miniMapReason, 'bmw_high_guiding');
-        r.render(baseModel, { enabled: true, hudNavMode: 'own_nav_minimap' }, wNow);
+        r.render(baseModel, hudNavCfg, wNow);
         assert.strictEqual(r.layers.hud_main.visible, false, 'GuidanceRenderedContent HIGH_GUIDING must yield HUD');
 
         nt.feedRenderedContent('view_hud', { ramsesSceneId: 0x01000201, type: { contentType: 'JUNCTION_VIEW' } });
@@ -1339,7 +1349,7 @@ function inBox(x, y, box) {
         nt.feedRenderedContent('view_hud', { ramsesSceneId: 0, type: { contentType: 'NONE' } });
         baseModel.telemetry.hudNav = nt.snapshot(wNow, mNow);
         assert.strictEqual(baseModel.telemetry.hudNav.miniMapActive, false, 'contentType=NONE must immediately restore HUD');
-        r.render(baseModel, { enabled: true, hudNavMode: 'own_nav_minimap' }, wNow);
+        r.render(baseModel, hudNavCfg, wNow);
         assert.strictEqual(r.layers.hud_main.visible, true);
 
         // Waze-on-Cluster HUD projection active -> overlays hud_main on top of Waze's 0x323 HUD map and hides only hud_nav!
@@ -1349,14 +1359,14 @@ function inBox(x, y, box) {
         baseModel.telemetry.hudNav = nt.snapshot(wNow, mNow);
         assert.strictEqual(baseModel.telemetry.hudNav.wocHudShowing, true);
         assert.strictEqual(baseModel.telemetry.hudNav.miniMapActive, false, 'Waze HUD shares 0x323 and must not trigger 0x300 mini-map yield');
-        r.render(baseModel, { enabled: true, hudNavMode: 'own_nav_minimap' }, wNow);
+        r.render(baseModel, hudNavCfg, wNow);
         assert.strictEqual(r.lastSummary.hudYieldedToNav, false);
         assert.strictEqual(r.lastSummary.wocHudOverlay, true);
         assert.strictEqual(r.layers.hud_main.visible, true, 'hud_main must stay visible overlaid on Waze HUD projection');
         assert.strictEqual(r.layers.hud_nav.visible, false, 'hud_nav must hide when Waze HUD map already shows turns');
 
         // Explicit yield_route mode still hides HUD metrics during Waze HUD if user asked to hide during route
-        r.render(baseModel, { enabled: true, hudNavMode: 'yield_route' }, wNow);
+        r.render(baseModel, Object.assign({}, hudNavCfg, { hudNavMode: 'yield_route' }), wNow);
         assert.strictEqual(r.layers.hud_main.visible, false);
 
         fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -3083,7 +3093,7 @@ function inBox(x, y, box) {
         assert.strictEqual(countBandPx(r.layers.below_speed.cv, 56, 84), 0, 'bottom band must stay clean when Line 2 shifts up');
 
         // BOTH OFF -> below_speed hidden completely (and HUD stays visible!)
-        r.render(m, { enabled: true, belowSpeedLine1: 'off', belowSpeedLine2: 'off', gearDisplay: 'next_to_d' }, 5200);
+        r.render(m, { enabled: true, belowSpeedLine1: 'off', belowSpeedLine2: 'off', gearDisplay: 'next_to_d', hudLine1: 'efficiency_gear' }, 5200);
         assert.strictEqual(r.layers.below_speed.visible, false, 'both lines OFF must hide below_speed layer completely');
         assert.strictEqual(r.lastSummary.showBelowSpeed, false);
         assert.strictEqual(r.layers.hud_main.visible, true, 'disabling cluster below_speed must not hide HUD');
@@ -3161,7 +3171,7 @@ function inBox(x, y, box) {
         assert.strictEqual(r.layers.eta_pill.rect.y, 628);
         assert(!r.layers.guidance_turn_card || !r.layers.guidance_turn_card.visible, 'turn card must wait until within trigger distance');
         assert.strictEqual(r.layers.speed.visible, true);
-        assert.strictEqual(r.layers.speed.rect.x, 356);
+        assert.strictEqual(r.layers.speed.rect.x, 334);
         assert.strictEqual(r.layers.speed.cv.d[3], 0, 'frameless digital speed corners must remain transparent');
 
         // Verify scalable speed / turn card / ETA pill + sporty italic speed + turnCardAlign & turnCardTextOffsetX
@@ -3281,9 +3291,9 @@ function inBox(x, y, box) {
         assert.strictEqual(appSpec.id, 'id7_cockpit_plus');
         assert.strictEqual(appSpec.title, 'Cockpit+');
         assert.strictEqual(appSpec.loggingId, 'OA7C');
-        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.8');
-        assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.4');
-        assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.0.0');
+        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.9');
+        assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.5');
+        assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.1.0');
         assert(!appSpec.npmFiles, 'jpeg_decoder.js must be bundled directly without npmFiles');
         assert(fs.existsSync(path.join(APP_DIR, 'jpeg_decoder.js')));
 
@@ -3430,7 +3440,7 @@ function inBox(x, y, box) {
         r1.connect();
         await wait(50);
 
-        // 1a. Default fullview_dials -> hosts 1632x668 with mask_mode=1, mask_feather=52, ZERO effect layers, speed ON (auto)
+        // 1a. Default fullview_dials -> hosts 1632x540 (y=76..616) with mask_mode=1, mask_feather=52, ZERO effect layers, speed ON (auto)
         r1.render(model, { enabled: true }, 1000);
         await wait(50);
 
@@ -3438,7 +3448,7 @@ function inBox(x, y, box) {
         assert(hostOps1.length >= 1, 'fullview_dials must host map on panel');
         const lastHost1 = hostOps1[hostOps1.length - 1];
         assert.deepStrictEqual({ into: lastHost1.into, x: lastHost1.x, y: lastHost1.y, w: lastHost1.w, h: lastHost1.h, mask_mode: lastHost1.mask_mode, mask_feather: lastHost1.mask_feather }, {
-            into: 'panel', x: 144, y: 0, w: 1632, h: 668, mask_mode: 1, mask_feather: 52,
+            into: 'panel', x: 144, y: 76, w: 1632, h: 540, mask_mode: 1, mask_feather: 52,
         });
         assert.strictEqual(env1.ops.some((o) => o.op === 'layer' && o.kind === 'effect'), false, 'must NEVER create separate effect mask layer');
         assert.strictEqual(r1.lastSummary.bezelMaskMode, 'dials');
@@ -3598,12 +3608,20 @@ function inBox(x, y, box) {
         assert.strictEqual(r.layers.gear_d.visible, true);
         assert.strictEqual(r.layers.gear_d.rect.x, 1501);
 
+        // 1b. below_speed gear mode supports free X/Y nudging via independent gear_badge layer
+        r.render(phevUsModel, { enabled: true, gearDisplay: 'below_speed', gearNudgeX: 50, gearNudgeY: -40 }, 1150);
+        assert.strictEqual(r.layers.gear_badge.visible, true, 'below_speed nudged gear must render on standalone gear_badge layer');
+        assert.strictEqual(r.layers.gear_badge.rect.x, 510);
+        assert.strictEqual(r.layers.gear_badge.rect.y, 432);
+        assert.strictEqual(r.layers.gear_d.visible, false);
+
         // 2. Adaptive M-cluster anti-blackbox (mdriveActive=true): automatically protects GEAR_WIN even if gearDisplay=next_to_d!
         const mClusterModel = Object.assign({}, phevUsModel, {
             telemetry: Object.assign({}, phevUsModel.telemetry, { mdriveActive: true }),
         });
         r.render(mClusterModel, {
             enabled: true, gearDisplay: 'next_to_d',
+            belowSpeedLine1: 'efficiency', belowSpeedLine2: 'power',
             etaPillNudgeX: 520, etaPillNudgeY: 40,
         }, 1200);
         assert.strictEqual(r.layers.gear_d.visible, false, 'mdriveActive must auto-hide bottom-bar gear_d to prevent BLACK_BOX');
@@ -3759,7 +3777,40 @@ function inBox(x, y, box) {
         // Re-rendering Song 2 with same cover object must reuse cached backdrop buffer
         rBg.render(makeMediaModel('Song 2', 'Artist 2', cov2, 2), bgCfg, 2200);
         assert.strictEqual(rBg._backdropCache.buf, cachedRef2, 'Unchanged song cover must hit _backdropCache');
+
+        // 6. mediaBackdrop: false turns off curved ambient album backdrop while keeping cover/text visible
+        rBg.render(makeMediaModel('Song 2', 'Artist 2', cov2, 2), Object.assign({}, bgCfg, { mediaBackdrop: false }), 2300);
+        const pxOff = samplePx(rBg.layers.right_widget.cv, 350, 260);
+        assert.strictEqual(pxOff.a, 0, 'mediaBackdrop=false must keep curved wing background transparent, got ' + JSON.stringify(pxOff));
+
+        // 7. MediaTracker.onMediaChange + OverlayRenderer.renderMediaFast() pushes lyric updates immediately
+        let mediaChangeCount = 0;
+        mt.onMediaChange = () => { mediaChangeCount++; };
+        mt.feedHmiMetadata({ firstLineText: 'Lyric line 3...', secondLineText: 'Singer X', firstLineType: 'TRACK', secondLineType: 'ARTIST', trackId: 101 }, 25000);
+        assert.strictEqual(mediaChangeCount, 1, 'Lyric change must fire onMediaChange callback');
+        const fastMedia = mt.snapshot(25010, false);
+        assert.strictEqual(rBg.renderMediaFast(fastMedia, bgCfg, 25010), true, 'renderMediaFast must immediately repaint right_widget when lyric changes');
+        assert.strictEqual(rBg.renderMediaFast(fastMedia, bgCfg, 25020), false, 'renderMediaFast must skip redundant repaint when media unchanged');
         rBg.close();
+
+        // 8. NavTracker auto-arrival clearing: empty waypoints clears ETA, 3 empty event polls clear stale turn, 0m arrival auto-expires
+        const nt = new NavTracker();
+        const wall0 = Date.UTC(2026, 5, 1, 4, 0, 0);
+        nt.feedField('carplay', 'projectedGuidanceActive', true, 1000);
+        nt.feedField('guidance', 'guidingProvider', 'CAR_PLAY', 1000);
+        nt.feedField('phone', 'waypoints', [{ travelTime: 60, formattedDistance: { rawDistance: 500 }, estimatedArrivalTime: { hour: 12, minute: 30 } }], 1000);
+        nt.feedField('guidance', 'nextIntersection', { distance: { distance: '120', unit: 'METER' }, intersection: { elements: [{ text: 'Main St' }] } }, 1000);
+        const snapInit = nt.snapshot(wall0, 1500, 480);
+        assert(snapInit.eta !== null && snapInit.show !== null, 'Active route must show ETA and turn');
+        nt.feedField('phone', 'waypoints', [], 2000);
+        assert.strictEqual(nt.snapshot(wall0 + 1000, 2100, 480).eta, null, 'Empty waypoints on auto-arrival must clear ETA immediately');
+        nt.feedEvents({ GuidanceEventListError: 'NO_ERROR', viewContent: [{ eventsInView: [] }] }, 2200, 2180);
+        nt.feedEvents({ GuidanceEventListError: 'NO_ERROR', viewContent: [{ eventsInView: [] }] }, 2500, 2480);
+        nt.feedEvents({ GuidanceEventListError: 'NO_ERROR', viewContent: [{ eventsInView: [] }] }, 2800, 2780);
+        assert.strictEqual(nt.snapshot(wall0 + 2000, 2900, 480).show, null, 'Three consecutive empty event polls must clear stale turn card');
+        nt.feedField('phone', 'waypoints', [{ travelTime: 0, formattedDistance: { rawDistance: 0 }, estimatedArrivalTime: { hour: 12, minute: 31 } }], 3000);
+        assert(nt.snapshot(wall0 + 4000, 5000, 480).eta !== null, '0m arrival briefly stays visible within 8s');
+        assert.strictEqual(nt.snapshot(wall0 + 10500, 11500, 480).eta, null, 'Stuck 0m arrival with no maneuver must auto-clear after 8s');
     });
 
     /* 33. High-Speedometer Responsiveness (Event Fast-Path + Native GPU Text Layer) & Speed Display Offset */
@@ -3794,7 +3845,12 @@ function inBox(x, y, box) {
             efficiency: { fuelLPer100km: 7.2 },
             telemetry: { speedKmh: 80, rpm: 2100, stage: 'D', program: 'D', gear: 6 },
         };
+        // Cold-boot guard: auto speed stays hidden until FullView map is actually live
+        rBmp.render(model, { enabled: true, mapHostMode: 'fullview_dials', speedDisplayOffset: '3' }, 950);
+        assert.strictEqual(rBmp.lastSummary.showClusterSpeed, false, 'Cold-boot guard must suppress auto redrawn speed before map is live');
+        rBmp.cr.emit('hosting', 'map', { state: 'live' });
         rBmp.render(model, { enabled: true, mapHostMode: 'fullview_dials', speedDisplayOffset: '3' }, 1000);
+        assert.strictEqual(rBmp.lastSummary.showClusterSpeed, true, 'Auto redrawn speed must enable once hosting state is live');
         assert.strictEqual(rBmp.lastSummary.speedGpuText, false);
         const pxBefore = bmpOps.pixels.length;
         // Same rounded displayed speed ('83') -> zero uploads!
@@ -3824,16 +3880,20 @@ function inBox(x, y, box) {
         }
         const rGpu = new OverlayRenderer({ ClusterRender: GpuTextCR, allowPanel: true });
         rGpu.connect();
-        const cfgGpu = { enabled: true, mapHostMode: 'fullview_dials', speedDisplayOffset: 'oem', speedFontStyle: 'sport_italic' };
+        rGpu.cr.emit('hosting', 'map', { state: 'live' });
+        const cfgGpu = { enabled: true, mapHostMode: 'fullview_dials', speedDisplayOffset: 'oem', speedFontStyle: 'sport' };
         rGpu.render(model, cfgGpu, 2000);
         assert.strictEqual(rGpu.lastSummary.speedGpuText, true, 'Must use GPU text layer when cluster-render announces texts:1');
-        assert.strictEqual(gpuOps.fonts.length, 1, 'Must upload 1 R8 digit glyph atlas');
+        assert.strictEqual(gpuOps.fonts.length, 2, 'Must upload 2 R8 digit glyph atlases (main + dilated bold shadow)');
         assert.strictEqual(gpuOps.fonts[0].pixels.length, gpuOps.fonts[0].w * gpuOps.fonts[0].h);
+        assert.strictEqual(gpuOps.fonts[1].pixels.length, gpuOps.fonts[1].w * gpuOps.fonts[1].h);
         ['45:', '48:', '49:', '57:'].forEach((prefix) => {
             assert(gpuOps.fonts[0].glyphs.indexOf(prefix) >= 0, 'Atlas must pack glyph code ' + prefix);
         });
         assert.strictEqual(gpuOps.texts.length, 2, 'Must create shadow + main GPU text layers');
+        assert(gpuOps.texts.every((t) => t.contend === false), 'GPU speed text layers must set contend:false');
         assert.strictEqual(gpuOps.texts[1].text, '84', 'Initial GPU text must include oem speedDisplayOffset');
+        assert.strictEqual(gpuOps.texts[1].align, 'right', 'GPU digits must right-align so unit stays anchored on the right');
 
         const pxAfterInit = gpuOps.pixels.length;
         // Fast speed update sends setText only -> ZERO pixel uploads!
@@ -3842,23 +3902,25 @@ function inBox(x, y, box) {
         assert.strictEqual(gpuOps.setTexts.length, 2);
         assert.strictEqual(gpuOps.setTexts[1].text, '94');
 
-        // Switching font style drops text layers BEFORE dropping font ref
+        // Switching font style drops text layers BEFORE dropping font + shadowFont refs
         rGpu.render(model, Object.assign({}, cfgGpu, { speedFontStyle: 'oem' }), 2250);
-        assert.strictEqual(gpuOps.fonts.length, 2);
-        assert.strictEqual(gpuOps.drops.length, 3);
+        assert.strictEqual(gpuOps.fonts.length, 4);
+        assert.strictEqual(gpuOps.drops.length, 4);
         assert.strictEqual(gpuOps.drops[2], gpuOps.fonts[0].ref, 'Font asset must be dropped AFTER its text layers');
+        assert.strictEqual(gpuOps.drops[3], gpuOps.fonts[1].ref, 'Shadow font asset must be dropped AFTER its text layers');
 
-        // All 4 speedScale x 3 speedFontStyle presets MUST produce power-of-two w, 4-byte aligned w & h (prevents GL_R8 GL_UNPACK_ALIGNMENT=4 shearing!)
+        // All 4 speedScale x 2 speedFontStyle presets MUST produce power-of-two w, 4-byte aligned w & h (prevents GL_R8 GL_UNPACK_ALIGNMENT=4 shearing!)
         let tAtlas = 2300;
         for (const sc of ['compact', 'standard', 'large', 'xlarge']) {
-            for (const fsName of ['sport_italic', 'sport_bold', 'oem']) {
+            for (const fsName of ['sport', 'oem']) {
                 tAtlas += 100;
                 rGpu.render(model, Object.assign({}, cfgGpu, { speedScale: sc, speedFontStyle: fsName }), tAtlas);
-                const latestFont = gpuOps.fonts[gpuOps.fonts.length - 1];
-                assert.strictEqual(latestFont.w & (latestFont.w - 1), 0, 'GPU R8 atlas w must be power-of-two for ' + sc + '/' + fsName + ', got ' + latestFont.w);
-                assert.strictEqual(latestFont.w % 4, 0, 'GPU R8 atlas w must be 4-byte aligned for ' + sc + '/' + fsName);
-                assert.strictEqual(latestFont.h % 4, 0, 'GPU R8 atlas h must be 4-byte aligned for ' + sc + '/' + fsName);
-                assert.strictEqual(latestFont.pixels.length, latestFont.w * latestFont.h, 'Atlas buffer length must equal w*h');
+                for (const latestFont of gpuOps.fonts.slice(-2)) {
+                    assert.strictEqual(latestFont.w & (latestFont.w - 1), 0, 'GPU R8 atlas w must be power-of-two for ' + sc + '/' + fsName + ', got ' + latestFont.w);
+                    assert.strictEqual(latestFont.w % 4, 0, 'GPU R8 atlas w must be 4-byte aligned for ' + sc + '/' + fsName);
+                    assert.strictEqual(latestFont.h % 4, 0, 'GPU R8 atlas h must be 4-byte aligned for ' + sc + '/' + fsName);
+                    assert.strictEqual(latestFont.pixels.length, latestFont.w * latestFont.h, 'Atlas buffer length must equal w*h');
+                }
             }
         }
 
@@ -3889,6 +3951,150 @@ function inBox(x, y, box) {
         spdCb({ speedVehicleCentreOfGravity: 5248 }); // 82 km/h
         assert.deepStrictEqual(seen, [80, 82]);
         mockHub.stop();
+    });
+
+    /* 34. Walkthrough Polish: Clean Defaults, 3-Tier (38/35/32) BC Title, Trip Avg, Phone Call Yield & contend:false */
+    await test('Walkthrough polish: off defaults, 3-tier 38/35/32 BC title, Trip Avg, phone call yield & contend=false', () => {
+        const { decodeCallState } = require(path.join(APP_DIR, 'signals'));
+        const { paginateTitle } = require(path.join(APP_DIR, 'media_tracker'));
+        const { Canvas } = require(path.join(KIT_RT, 'canvas'));
+        const { EfficiencyTracker } = require(path.join(APP_DIR, 'efficiency'));
+        const { EventEmitter } = require('events');
+
+        // 1. Clean minimal defaults: belowSpeedLine1/2 & hudLine1/2/3 default to 'off', hud_main hidden, gear_badge still active
+        const appSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+        const settingDefault = (k) => appSpec.settings.find((x) => x.key === k).default;
+        assert.strictEqual(settingDefault('belowSpeedLine1'), 'off');
+        assert.strictEqual(settingDefault('belowSpeedLine2'), 'off');
+        assert.strictEqual(settingDefault('hudLine1'), 'off');
+        assert.strictEqual(settingDefault('hudLine2'), 'off');
+        assert.strictEqual(settingDefault('hudLine3'), 'off');
+        assert.strictEqual(settingDefault('gearDisplay'), 'below_speed');
+
+        const createdLayers = [];
+        class ContendCheckCR extends EventEmitter {
+            constructor() { super(); this._n = 1; }
+            connect() { this.emit('connect', { protocol: 3, targets: ['panel', 'hud', 'map'], host: ['map'] }); }
+            close() {}
+            image(o) { createdLayers.push(o); return this._n++; }
+            pixels() { return true; }
+            set() {}
+            drop() {}
+            host() {}
+            unhost() {}
+        }
+        const rClean = new OverlayRenderer({ ClusterRender: ContendCheckCR, allowPanel: true });
+        rClean.connect();
+        const baseModel = {
+            units: unitsMod.METRIC_PRESET,
+            profile: { vehicleType: 'ice', engineOn: true, mode: 'ice_drive', isEv: false, isCold: false, coldCeilingRpm: null, alert: null },
+            efficiency: { evKmPerKwh: null, fuelLPer100km: 8.2, tripAvgFuelL100: 7.4, isDfco: false },
+            telemetry: {
+                speedKmh: 65, rpm: 2100, stage: 'D', program: 'D', gear: 5,
+                oilTempC: 92, coolantTempC: 90, gearboxOilC: 78, v12: 14.1, soc12: 88,
+                frangeKm: 420, tripDistKm: 18.5, bcFuelLPer100km: 7.6,
+                media: { active: true, playing: true, title: 'A Very Long Chinese And English Song Title That Must Stay 42px', artist: 'Artist', elapsedSec: 30, totalSec: 210, remainSec: 180, frac: 0.14, trackSinceMs: 1000 },
+                callState: 0, callActive: false, callRinging: false, callEndedAt: 0, callHoldActive: false,
+            },
+        };
+        rClean.render(baseModel, { enabled: true }, 5000);
+        assert.strictEqual(rClean.lastSummary.belowSpeedLine1, 'off');
+        assert.strictEqual(rClean.lastSummary.belowSpeedLine2, 'off');
+        assert.strictEqual(rClean.lastSummary.hudLine1, 'off');
+        assert.strictEqual(rClean.lastSummary.hudLine2, 'off');
+        assert.strictEqual(rClean.lastSummary.hudLine3, 'off');
+        assert.strictEqual(rClean.lastSummary.showHudMain, false, 'hud_main must stay hidden when all 3 HUD lines are off and no alert');
+        assert(!rClean.layers.hud_main || !rClean.layers.hud_main.visible);
+        assert.strictEqual(rClean.layers.gear_badge.visible, true, 'D5 gear_badge must remain visible even when below-speed lines are off');
+        assert(createdLayers.length > 0 && createdLayers.every((l) => l.contend === false), 'All overlay layers must default to contend:false so stock Phone Menu is never evicted');
+
+        // 2. BC Media title uses 3-tier sizing [38, 35, 32] (short -> 38px, long -> 32px)
+        const cv = new Canvas(440, 520);
+        const shortT = paginateTitle(cv, 'Short', 392, [38, 35, 32], 32, 0);
+        const longT = paginateTitle(cv, 'A Very Long Song Title That Steps Down Smoothly To 32px', 392, [38, 35, 32], 32, 0);
+        assert.strictEqual(shortT.size, 38);
+        assert.strictEqual(longT.size, 32);
+
+        // 3. EfficiencyTracker tripAvgFuelL100 integration & BC Trip card rendering with TRIP AVG (no IAT dependency)
+        const et = new EfficiencyTracker();
+        for (let i = 0; i <= 10; i++) {
+            et.update({ speedKmh: 72, rpm: 2000, engineOn: true, dmeFuelLh: 5.76 }, 10000 + i * 1000);
+        }
+        const effSnap = et.update({ speedKmh: 72, rpm: 2000, engineOn: true, dmeFuelLh: 5.76 }, 21000);
+        assert(typeof effSnap.tripAvgFuelL100 === 'number' && Math.abs(effSnap.tripAvgFuelL100 - 8.0) < 0.2, 'Expected ~8.0 L/100km tripAvgFuelL100, got ' + effSnap.tripAvgFuelL100);
+
+        rClean.render(baseModel, { enabled: true, widgetMedia: false, widgetTrip: true }, 5200);
+        assert.strictEqual(rClean.lastSummary.rightWidgetPage, 'trip');
+        assert(rClean.lastRightWidgetKey.indexOf('|76|') >= 0, 'Trip rwKey must track bcFuelLPer100km (7.6 -> 76)');
+
+        // 4. Phone call state decoding + SignalHub subscription + full-call panel yield & ringing HUD yield
+        assert.strictEqual(decodeCallState(0), 0);
+        assert.strictEqual(decodeCallState(1), 1);
+        assert.strictEqual(decodeCallState(2), 2);
+        assert.strictEqual(decodeCallState(3), 3);
+        assert.strictEqual(decodeCallState(4), 4);
+        assert.strictEqual(decodeCallState('INCOMING'), 1);
+        assert.strictEqual(decodeCallState('ACTIVE'), 2);
+        assert.strictEqual(decodeCallState('DIALING'), 3);
+        assert.strictEqual(decodeCallState('HELD'), 4);
+        assert.strictEqual(decodeCallState('DISCONNECTED'), 0);
+        assert.strictEqual(decodeCallState({ aggregatedCallState: 2 }), 2);
+
+        const watchMap = {};
+        const callHub = new SignalHub({
+            log: { info: () => {}, warn: () => {}, error: () => {} },
+            spec: appSpec,
+            signals: {
+                watch(iface, _inst, handlers) {
+                    watchMap[iface] = handlers;
+                    return Promise.resolve({ shutdown() {} });
+                },
+            },
+        });
+        const callTransitions = [];
+        callHub.onCallStateChange = (st, prev) => callTransitions.push([prev, st]);
+        callHub.start();
+        const callCb = watchMap['de.bmw.infotainment.connectivity.telephony.ConnectivityAggregator'].aggregatedCallState;
+        assert(typeof callCb === 'function', 'SignalHub must watch ConnectivityAggregator.aggregatedCallState');
+        callCb(1); // INCOMING
+        const snapRing = callHub.snapshot(Date.now());
+        assert.strictEqual(snapRing.callState, 1);
+        assert.strictEqual(snapRing.callActive, true);
+        assert.strictEqual(snapRing.callRinging, true);
+        assert.strictEqual(snapRing.callHoldActive, true);
+
+        callCb(2); // ACTIVE
+        const snapAct = callHub.snapshot(Date.now());
+        assert.strictEqual(snapAct.callActive, true);
+        assert.strictEqual(snapAct.callRinging, false);
+        assert.strictEqual(snapAct.callHoldActive, true);
+
+        callCb(0); // DISCONNECTED -> 2s grace hold
+        const tHangup = callHub.callEndedAt;
+        assert.strictEqual(callHub.snapshot(tHangup + 500).callHoldActive, true, 'Must hold panel yield for 2s after hangup');
+        assert.strictEqual(callHub.snapshot(tHangup + 2500).callHoldActive, false, 'Must restore panel after 2s hangup grace');
+        assert.deepStrictEqual(callTransitions, [[0, 1], [1, 2], [2, 0]]);
+        callHub.stop();
+
+        // Renderer behavior during ringing (yields panel + HUD) vs active call (yields panel, keeps HUD)
+        const hudOnCfg = { enabled: true, hudLine1: 'efficiency_gear' };
+        const ringModel = Object.assign({}, baseModel, {
+            telemetry: Object.assign({}, baseModel.telemetry, { callState: 1, callActive: true, callRinging: true, callHoldActive: true }),
+        });
+        rClean.render(ringModel, hudOnCfg, 6000);
+        assert.strictEqual(rClean.lastSummary.phoneCallYield, true);
+        assert.strictEqual(rClean.lastSummary.panelAllowed, false, 'Incoming call must yield panel 0x203 to BMW Call Card');
+        assert.strictEqual(rClean.lastSummary.hudYieldedToNav, true, 'Incoming/dialing call must yield HUD 0x323');
+        assert.strictEqual(rClean.lastSummary.hudYieldReason, 'phone_call');
+
+        const activeCallModel = Object.assign({}, baseModel, {
+            telemetry: Object.assign({}, baseModel.telemetry, { callState: 2, callActive: true, callRinging: false, callHoldActive: true }),
+        });
+        rClean.render(activeCallModel, hudOnCfg, 7000);
+        assert.strictEqual(rClean.lastSummary.phoneCallYield, true);
+        assert.strictEqual(rClean.lastSummary.panelAllowed, false, 'Active call must keep panel 0x203 yielded so Call Card stays visible instead of BC Music');
+        assert.strictEqual(rClean.lastSummary.hudYieldedToNav, false, 'Active call allows HUD telemetry back');
+        rClean.close();
     });
 
     console.log('\nAll ' + passed + ' tests passed.');

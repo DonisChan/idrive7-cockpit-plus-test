@@ -31,6 +31,13 @@ class EfficiencyTracker {
 
         this.lastBcL100 = null;
         this.isDfco = false;
+
+        // Cumulative current-trip average consumption fallback (integrated from speed & flow/kW)
+        this.lastSampleT = 0;
+        this.tripDistKm = 0;
+        this.tripFuelL = 0;
+        this.tripEvDistKm = 0;
+        this.tripEvKwh = 0;
     }
 
     _updateInjectionFlow(injRaw, nowMs, dmeFuelLh, rpm) {
@@ -139,6 +146,30 @@ class EfficiencyTracker {
             }
         }
 
+        // 3) Cumulative current-trip average consumption fallback
+        if (this.lastSampleT > 0 && t > this.lastSampleT) {
+            const dtS = (t - this.lastSampleT) / 1000;
+            if (dtS > 0 && dtS <= 5.0) {
+                const dtH = dtS / 3600;
+                const dKm = speedKmh * dtH;
+                if (engineOn && lPerHour !== null && isFinite(lPerHour) && lPerHour >= 0) {
+                    this.tripDistKm += dKm;
+                    this.tripFuelL += lPerHour * dtH;
+                } else if (!engineOn && hvKw !== null && isFinite(hvKw) && speedKmh > 0.5) {
+                    this.tripEvDistKm += dKm;
+                    this.tripEvKwh += Math.max(0, hvKw) * dtH;
+                }
+            }
+        }
+        this.lastSampleT = t;
+
+        const tripAvgFuelL100 = (this.tripDistKm >= 0.05 && this.tripFuelL > 0)
+            ? clamp((this.tripFuelL / this.tripDistKm) * 100, 0.5, 99.9)
+            : null;
+        const tripAvgEvKmPerKwh = (this.tripEvDistKm >= 0.05 && this.tripEvKwh > 0.002)
+            ? clamp(this.tripEvDistKm / this.tripEvKwh, 0.8, 19.0)
+            : null;
+
         return {
             evKmPerKwh,
             evInstKmPerKwh,
@@ -146,6 +177,8 @@ class EfficiencyTracker {
             fuelInstLPer100km,
             lPerHour,
             isDfco: this.isDfco,
+            tripAvgFuelL100,
+            tripAvgEvKmPerKwh,
         };
     }
 }
