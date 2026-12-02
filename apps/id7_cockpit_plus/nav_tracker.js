@@ -897,7 +897,8 @@ class NavTracker {
         const routeAlive = bmwActive || this.route.carplay === true || this.route.aa === true;
         const dartOk = this.dart && (now - this.dartAt <= STALE_MS || bmwActive);
         const renOk = this.renderedTurn && (now - this.renderedTurnAt <= STALE_MS || bmwActive);
-        const niOk = this.nextInt && routeAlive && (now - this.nextIntAt <= 30000);
+        const niRoadOk = Boolean(this.nextInt && (this.guideSource() === 'BMW' || (this.nextInt.road && this.nextInt.road !== '\u8def\u53e3' && this.nextInt.road !== 'Intersection')));
+        const niOk = this.nextInt && routeAlive && niRoadOk && (now - this.nextIntAt <= 30000);
         let src = '';
         let m = null;
         if (this.turn && now - this.turnAt <= STALE_MS) {

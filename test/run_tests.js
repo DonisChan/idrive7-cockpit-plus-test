@@ -3248,6 +3248,10 @@ function inBox(x, y, box) {
 
         // 5. Adjustable layout config moves custom widgets while locking right_widget and protecting GEAR_WIN (>=1461)
         nt.feedField('carplay', 'projectedGuidanceActive', true, 7000);
+        nt.feedEvents({
+            GuidanceEventListError: 'NO_ERROR',
+            viewContent: [{ eventsInView: [{ intersection: { direction: 'LEFT', formattedDistance: { distance: '150', unit: 'METER' }, description: { elements: [{ text: '\u4e2d\u5c71\u4e1c\u4e00\u8def' }] } } }] }],
+        }, 7010, 7005);
         nt.feedField('guidance', 'nextIntersection', { distance: { distance: '150', unit: 'METER' } }, 7000);
         nt.feedField('phone', 'currentLaneGuiding', {
             rows: [{
