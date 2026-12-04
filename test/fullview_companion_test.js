@@ -162,7 +162,7 @@ function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
   assert.strictEqual(appJson.requires['cluster-render'], '2.9.9');
   assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.5');
-  assert.strictEqual(appJson.requires['cockpit-fullview'], '1.1.0');
+  assert.strictEqual(appJson.requires['cockpit-fullview'], '1.2.0');
 
   const dryRes = childProcess.execFileSync(
     process.execPath,
@@ -192,6 +192,8 @@ function testAppRequiresAndSchema2Catalog() {
   const entries = readTarEntries(toolTgz);
   assert.ok(entries.has('component.json'));
   assert.ok(entries.has('files/cockpit_fullview.js'));
+  assert.ok(entries.has('files/cockpit_nav_bridge.js'));
+  assert.ok(entries.has('units/cockpit-nav-bridge.service'));
 
   const mguStoreMeta = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist', 'mgu-store.json'), 'utf8'));
   assert.ok(mguStoreMeta.apps && mguStoreMeta.apps.id7_cockpit_plus);
@@ -695,6 +697,49 @@ function testSimplifiedChineseLocaleAndPackage() {
   assert.ok(litPx > 200, 'HUD Chinese road name must produce visible glyphs (got ' + litPx + ' px)');
 }
 
+function testCarPlayShmBridgeEndToEnd() {
+  const tmp = mkTempDir();
+  const shmFile = path.join(tmp, 'cockpit-carplay-nav.json');
+  const { sanitizePayload, decodeProcIpv4 } = require(path.join(ROOT, 'tools', 'cockpit-fullview', 'files', 'cockpit_nav_bridge.js'));
+  const { NavTracker } = require(path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript', 'nav_tracker.js'));
+
+  assert.strictEqual(decodeProcIpv4('69DE10AC:CA6B'), '172.16.222.105');
+  assert.strictEqual(decodeProcIpv4('0000000000000000FFFF000069DE10AC:CA6B'), '172.16.222.105');
+
+  const nowWall = Date.now();
+  const clean = sanitizePayload({
+    v: 2,
+    active: true,
+    kind: 'turn',
+    dir: 'LEFT',
+    road: '科技北三路',
+    turnMeters: 180,
+    remainMeters: 23800,
+    remainSec: 1500,
+    etaHour: 9,
+    etaMin: 35,
+    then: { kind: 'turn', dir: 'RIGHT', meters: 90 }
+  }, 'udp', '172.16.222.105');
+  clean.rxWallMs = nowWall;
+  fs.writeFileSync(shmFile, JSON.stringify(clean) + '\n', 'utf8');
+
+  const tracker = new NavTracker({ bridgeShmPath: shmFile });
+  const snap = tracker.snapshot(nowWall, 1000);
+  assert.strictEqual(snap.routeActive, true);
+  assert.strictEqual(snap.guide, 'CAR_PLAY');
+  assert.ok(snap.show && snap.show.dir === 'LEFT' && snap.show.road === '科技北三路');
+  assert.strictEqual(snap.turnDistMeters, 180);
+  assert.ok(snap.eta && snap.eta.text === '09:35' && snap.eta.remainSec === 1500 && snap.eta.remainMeters === 23800);
+  assert.ok(snap.summary.includes('CAR_PLAY(bridge:udp)'));
+
+  // Inactive payload clears bridge guidance cleanly
+  fs.writeFileSync(shmFile, JSON.stringify({ v: 2, active: false, rxWallMs: nowWall + 500 }) + '\n', 'utf8');
+  const snapOff = tracker.snapshot(nowWall + 600, 1600);
+  assert.strictEqual(snapOff.routeActive, false);
+  assert.strictEqual(snapOff.show, null);
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
 function main() {
   const tests = [
     testBuildCockpitProfileDisablesPodsOnly,
@@ -705,7 +750,8 @@ function main() {
     testClusterWidgetPlateToggles,
     testAppRequiresAndSchema2Catalog,
     testFullviewUpstreamPatcherAndExtraCatalog,
-    testSimplifiedChineseLocaleAndPackage
+    testSimplifiedChineseLocaleAndPackage,
+    testCarPlayShmBridgeEndToEnd
   ];
   for (const fn of tests) {
     fn();

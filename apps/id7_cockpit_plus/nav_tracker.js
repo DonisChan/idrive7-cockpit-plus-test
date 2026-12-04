@@ -47,6 +47,20 @@ const DEST_UNIT_M = {
 
 const DEFAULT_CR_STATUS = '/run/cluster-render/status.txt';
 const DEFAULT_WAZE_STATUS = '/run/waze-on-cluster/status.json';
+const DEFAULT_BRIDGE_SHM = '/dev/shm/cockpit-carplay-nav.json';
+const BRIDGE_STALE_MS = 8000;
+
+function formatBridgeDist(meters) {
+    if (typeof meters !== 'number' || !isFinite(meters) || meters < 0) {
+        return { dist: '', unit: '', uk: '' };
+    }
+    if (meters >= 1000) {
+        const km = meters / 1000;
+        return { dist: km >= 10 ? km.toFixed(0) : km.toFixed(1), unit: 'km', uk: 'km' };
+    }
+    const rounded = meters < 20 ? Math.max(0, Math.round(meters)) : Math.round(meters / 10) * 10;
+    return { dist: String(rounded), unit: 'm', uk: 'm' };
+}
 
 const RENDERED_CONTENT_TYPES = [
     'NONE', 'HIGH_GUIDING', 'JUNCTION_VIEW', 'CITY_HIGHWAY_MAP',
@@ -515,6 +529,9 @@ class NavTracker {
         const o = opts || {};
         this.crStatusPath = o.crStatusPath || process.env.CLUSTER_RENDER_STATUS_PATH || DEFAULT_CR_STATUS;
         this.wazeStatusPath = o.wazeStatusPath || process.env.WAZE_STATUS_PATH || DEFAULT_WAZE_STATUS;
+        this.bridgeShmPath = o.bridgeShmPath || process.env.COCKPIT_NAV_SHM || DEFAULT_BRIDGE_SHM;
+        this.bridgeState = null;
+        this.lastBridgePoll = -Infinity;
         this.route = { state: null, provider: null, carplay: false, aa: false, sureSeen: false, resetAt: -Infinity };
         this.turn = null;
         this.turnAt = -Infinity;
@@ -939,13 +956,80 @@ class NavTracker {
         }
     }
 
+    _pollBridgeShm(nowWallMs) {
+        if (nowWallMs - this.lastBridgePoll < 200) return;
+        this.lastBridgePoll = nowWallMs;
+        try {
+            const raw = fs.readFileSync(this.bridgeShmPath, 'utf8');
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object' && typeof parsed.rxWallMs === 'number' &&
+                isFinite(parsed.rxWallMs) && Math.abs(nowWallMs - parsed.rxWallMs) <= BRIDGE_STALE_MS) {
+                this.bridgeState = parsed;
+            } else {
+                this.bridgeState = null;
+            }
+        } catch (e) {
+            this.bridgeState = null;
+        }
+    }
+
     snapshot(nowWallMs, nowMonoMs, localClockOffsetMin) {
         const wall = typeof nowWallMs === 'number' ? nowWallMs : Date.now();
         const mNow = typeof nowMonoMs === 'number' ? nowMonoMs : mono();
         this._pollStatusFiles(wall);
+        this._pollBridgeShm(wall);
 
-        const routeActive = this.routing() && !this.phonesMismatch();
-        const show = routeActive ? this.currentManeuver(mNow) : null;
+        let routeActive = this.routing() && !this.phonesMismatch();
+        let show = routeActive ? this.currentManeuver(mNow) : null;
+        const brActive = (this.bridgeState && this.bridgeState.active === true && !this.phonesMismatch()) ? this.bridgeState : null;
+        let usedBridge = false;
+
+        if (!show && brActive && !(routeActive && this.guideSource() === 'BMW')) {
+            routeActive = true;
+            usedBridge = true;
+            const hasTurnData = Boolean(brActive.road || brActive.dir || typeof brActive.turnMeters === 'number');
+            if (hasTurnData) {
+                const dFmt = formatBridgeDist(brActive.turnMeters);
+                let thenObj = null;
+                if (brActive.then && typeof brActive.then === 'object') {
+                    const tdFmt = formatBridgeDist(brActive.then.meters);
+                    thenObj = {
+                        kind: brActive.then.kind || 'turn',
+                        dir: brActive.then.dir || 'STRAIGHT_ON',
+                        dist: tdFmt.dist,
+                        unit: tdFmt.unit,
+                    };
+                }
+                let brLanes = null;
+                if (Array.isArray(brActive.lanes) && brActive.lanes.length > 0) {
+                    brLanes = { lanes: brActive.lanes };
+                }
+                show = {
+                    kind: brActive.kind || 'turn',
+                    dir: brActive.dir || 'STRAIGHT_ON',
+                    geom: null,
+                    exit: typeof brActive.exit === 'number' ? brActive.exit : null,
+                    exitAngle: null,
+                    side: 'right',
+                    flag: brActive.kind === 'destination' ? true : null,
+                    stop: null,
+                    passive: false,
+                    dist: dFmt.dist,
+                    unit: dFmt.unit,
+                    uk: dFmt.uk,
+                    rawMeters: typeof brActive.turnMeters === 'number' ? brActive.turnMeters : null,
+                    road: brActive.road || '',
+                    exitBadge: brActive.exitBadge || '',
+                    shields: [],
+                    unreliable: false,
+                    dtd: typeof brActive.remainMeters === 'number' ? brActive.remainMeters : null,
+                    then: thenObj,
+                    lanes: brLanes,
+                    src: 'bridge',
+                };
+            }
+        }
+
         if (show) this.lastValidShowAt = mNow;
         if (this.lanesSwitchedToMiniMap && this.lanesMiniMapSince > 0 && mNow - this.lanesMiniMapSince > LANES_MINIMAP_MAX_MS) {
             this.lanesSwitchedToMiniMap = false;
@@ -955,13 +1039,15 @@ class NavTracker {
         const hasLanes = Boolean(lanes && lanes.lanes && lanes.lanes.length > 0);
         const hasStackedLanes = Boolean(hasLanes && lanes.next && lanes.next.lanes && lanes.next.lanes.length > 0);
         const laneAnimating = Boolean(hasLanes && lanes.anim && lanes.anim.t >= 0 && lanes.anim.t < 1);
-        const guide = routeActive ? this.guideSource() : 'NONE';
+        const guide = routeActive ? (usedBridge ? 'CAR_PLAY' : this.guideSource()) : 'NONE';
 
         const showMeters = show ? metres(show) : null;
-        const nxFresh = routeActive && this.nextIntMeters !== null && (mNow - this.nextIntMetersAt <= 3000);
+        const nxFresh = routeActive && !usedBridge && this.nextIntMeters !== null && (mNow - this.nextIntMetersAt <= 3000);
         let turnDistMeters = null;
         if (routeActive) {
-            if (nxFresh && (showMeters === null || Math.abs(showMeters - this.nextIntMeters) <= 250 || showMeters < 1000)) {
+            if (usedBridge && brActive && typeof brActive.turnMeters === 'number' && isFinite(brActive.turnMeters)) {
+                turnDistMeters = Math.round(brActive.turnMeters);
+            } else if (nxFresh && (showMeters === null || Math.abs(showMeters - this.nextIntMeters) <= 250 || showMeters < 1000)) {
                 turnDistMeters = this.nextIntMeters;
             } else if (typeof showMeters === 'number' && isFinite(showMeters)) {
                 turnDistMeters = Math.round(showMeters);
@@ -974,7 +1060,16 @@ class NavTracker {
         const arrivedStale = Boolean(this.zeroRemainSince > 0 && (mNow - this.zeroRemainSince >= 8000) && !show);
         if (routeActive && !arrivedStale) {
             const destFresh = this.dest && (mNow - this.destAt <= 15000);
-            const dObj = destFresh ? this.dest : null;
+            let dObj = destFresh ? this.dest : null;
+            if ((!dObj || (dObj.remainSec === null && dObj.remainMeters === null)) && brActive &&
+                (typeof brActive.remainSec === 'number' || typeof brActive.remainMeters === 'number')) {
+                dObj = {
+                    remainSec: typeof brActive.remainSec === 'number' ? brActive.remainSec : null,
+                    remainMeters: typeof brActive.remainMeters === 'number' ? brActive.remainMeters : null,
+                    hour: typeof brActive.etaHour === 'number' ? brActive.etaHour : null,
+                    min: typeof brActive.etaMin === 'number' ? brActive.etaMin : null,
+                };
+            }
             const dtdFallback = (show && typeof show.dtd === 'number' && isFinite(show.dtd) && show.dtd > 0) ? Math.round(show.dtd) : null;
             const remainMeters = (dObj && typeof dObj.remainMeters === 'number') ? dObj.remainMeters : dtdFallback;
             const remainSec = (dObj && typeof dObj.remainSec === 'number') ? dObj.remainSec : null;
@@ -1026,11 +1121,12 @@ class NavTracker {
             const laneTag = hasStackedLanes
                 ? (' [' + lanes.lanes.length + '+' + lanes.next.lanes.length + ' lanes]')
                 : (hasLanes ? ' [' + lanes.lanes.length + ' lanes]' : '');
+            const guideLabel = usedBridge ? ('CAR_PLAY(bridge:' + (brActive.via || 'udp') + ')') : guide;
             if (show) {
-                summary = guide + ': ' + show.kind + ' ' + (show.dir || (show.exit ? 'exit ' + show.exit : '')) +
+                summary = guideLabel + ': ' + show.kind + ' ' + (show.dir || (show.exit ? 'exit ' + show.exit : '')) +
                     (show.dist ? ' ' + show.dist + (show.unit || '') : '') + laneTag;
             } else {
-                summary = guide + ': route active (' + (this.lastErr ? ('err: ' + this.lastErr) : 'waiting for turn') + ')' + laneTag;
+                summary = guideLabel + ': route active (' + (this.lastErr ? ('err: ' + this.lastErr) : 'waiting for turn') + ')' + laneTag;
             }
             if (miniMapActive) summary += ' -> MINI-MAP (' + miniMapReason + ')';
             else if (noTurnFallback) summary += ' -> YIELD (bmw_nav_fallback)';

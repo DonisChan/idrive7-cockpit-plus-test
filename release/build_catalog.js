@@ -149,6 +149,10 @@ function verifyToolPackage(tgzPath) {
       throw new Error(`SHA-256 mismatch for ${tarKey}: expected ${f.sha256}, got ${actualSha}`);
     }
   }
+  for (const u of (comp.units || [])) {
+    const unitKey = `units/${u.name}`;
+    if (!entries.has(unitKey)) throw new Error(`Tool archive missing ${unitKey}`);
+  }
   return comp;
 }
 
@@ -166,6 +170,12 @@ function buildToolArchive(py, outTgz) {
       sha256: sha256File(filePath)
     };
   });
+  for (const u of (comp.units || [])) {
+    const unitPath = path.join(TOOL_DIR, 'units', u.name);
+    if (!fs.existsSync(unitPath)) {
+      throw new Error(`Tool unit file missing: ${unitPath}`);
+    }
+  }
 
   const pyScript = [
     'import json, os, sys, tarfile, io',
@@ -190,7 +200,17 @@ function buildToolArchive(py, outTgz) {
     '        fi.mtime = 0',
     '        fi.uid = 0',
     '        fi.gid = 0',
-    '        tf.addfile(fi, io.BytesIO(data))'
+    '        tf.addfile(fi, io.BytesIO(data))',
+    '    for u in comp.get("units", []):',
+    '        src = os.path.join(tool_dir, "units", u["name"])',
+    '        data = open(src, "rb").read()',
+    '        ui = tarfile.TarInfo("units/" + u["name"])',
+    '        ui.size = len(data)',
+    '        ui.mode = 0o644',
+    '        ui.mtime = 0',
+    '        ui.uid = 0',
+    '        ui.gid = 0',
+    '        tf.addfile(ui, io.BytesIO(data))'
   ].join('\n');
 
   const res = childProcess.spawnSync(

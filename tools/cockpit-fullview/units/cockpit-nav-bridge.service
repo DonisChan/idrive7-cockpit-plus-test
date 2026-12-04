@@ -1,0 +1,17 @@
+[Unit]
+Description=Cockpit+ CarPlay navigation bridge (UDP/HTTP wlan_bridge -> /dev/shm)
+RequiresMountsFor=/var/opt
+After=local-fs.target network.target
+
+[Service]
+ExecStart=/usr/bin/node /var/opt/cockpit-fullview/current/cockpit_nav_bridge.js
+ExecStopPost=-/usr/bin/node /var/opt/cockpit-fullview/current/cockpit_nav_bridge.js close
+Restart=always
+RestartSec=5
+Slice=standard.slice
+LimitCORE=1
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
