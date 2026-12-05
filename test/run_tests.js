@@ -3215,9 +3215,9 @@ function inBox(x, y, box) {
         const tc = r.layers.guidance_turn_card;
         const rw = r.layers.right_widget;
         assert.strictEqual(tc.rect.x, 760);
-        assert.strictEqual(tc.rect.y, 18);
+        assert.strictEqual(tc.rect.y, 12);
         assert.strictEqual(tc.rect.w, 400);
-        assert.strictEqual(tc.rect.h, 96);
+        assert.strictEqual(tc.rect.h, 84);
         assert(tc.rect.x > 722 && (tc.rect.x + tc.rect.w) < 1198, '5AU turn card must sit cleanly between left ring (<=722) and right redline (>=1198)');
         assert(tc.rect.x + tc.rect.w + 80 <= rw.rect.x, 'turn card must leave >=80px gap left of right_widget (x=1244)');
         assert(countOpaque(tc.cv) > 300, 'turn card must draw vector arrow + distance + CJK street name');
@@ -3295,7 +3295,7 @@ function inBox(x, y, box) {
         assert.strictEqual(appSpec.id, 'id7_cockpit_plus');
         assert.strictEqual(appSpec.title, 'Cockpit+');
         assert.strictEqual(appSpec.loggingId, 'OA7C');
-        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.10');
+        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.11');
         assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.5');
         assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.2.0');
         assert(!appSpec.npmFiles, 'jpeg_decoder.js must be bundled directly without npmFiles');
@@ -3483,6 +3483,16 @@ function inBox(x, y, box) {
         assert.strictEqual(hostCustom.mask_mode, 1);
         assert.strictEqual(hostCustom.mask_feather, 44);
         assert.strictEqual(r1.lastSummary.mapFeatherPx, 44);
+        assert.strictEqual(r1.lastSummary.showDialDigits, false, 'dial_digits stays off in standard/custom modes by default');
+
+        // 1c3. Tight-to-ticks + dial digits completion ('smart_digits' -> mask_mode: 3, mask_feather: 26, dial_digits visible)
+        r1.render(model, { enabled: true, mapHostMode: 'fullview_dials', mapBezelFeather: 'smart_digits' }, 2100);
+        await wait(50);
+        const hostSmart = env1.ops.filter((o) => o.op === 'host').pop();
+        assert.strictEqual(hostSmart.mask_mode, 3);
+        assert.strictEqual(hostSmart.mask_feather, 26);
+        assert.strictEqual(r1.lastSummary.showDialDigits, true, 'smart_digits auto-enables dial_digits overlay');
+        assert.strictEqual(r1.layers.dial_digits && r1.layers.dial_digits.visible, true);
 
         // 1d. Center Small Map ('center_panel' / legacy 'center'):
         // Unhosts map back to native BMW 0x100 slot (preserving OEM cutout + OEM speed box) while keeping

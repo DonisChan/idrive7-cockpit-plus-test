@@ -251,8 +251,10 @@ const RIGHT_WIDGET_BASE = { x: 1244, y: 88, w: 536, h: 520 };
 const SPEED_BASE = { x: 334, y: 318, w: 296, h: 108 };
 // Freely movable gear badge when gearDisplay='below_speed' is nudged or lines 1&2 are off
 const GEAR_BADGE_BASE = { x: 460, y: 472, w: 76, h: 40 };
-// Top-center 5AU camera pocket iOS turn card (stock OEM KOMBI4 already renders bottom lane bar)
-const TURN_CARD_BASE = { x: 760, y: 18, w: 400, h: 96 };
+// Top-center 5AU camera pocket iOS turn card strictly inside upper black bar (y=12..96 or 12..107 covering ///M, never intruding into map area y>=108)
+const TURN_CARD_BASE = { x: 760, y: 12, w: 400, h: 84 };
+// Calibrated left-dial scale '0' completion layer (lifts occluded right-half of 210/150/100/60/30 cleanly above tight full-bleed map)
+const DIAL_DIGITS_BASE = { x: 176, y: 130, w: 228, h: 444 };
 // Bottom-center iOS arrival ETA capsule (lifted +20px to clear parked 'Total ... km' odometer row)
 const ETA_PILL_BASE = { x: 760, y: 628, w: 400, h: 46 };
 
@@ -273,7 +275,7 @@ const MAP_RIGHT_RECT = { x: 680, y: 374, w: 228, h: 74 };
 const CLUSTER_LAYER_NAMES = ['below_speed', 'gear_d', 'brake_rail', 'corner_left', 'corner_right'];
 const PANEL_ALL_LAYERS = [
     'below_speed', 'gear_d', 'gear_badge', 'cabin_temp', 'brake_rail', 'corner_left', 'corner_right',
-    'hv_soc_gauge', 'right_widget', 'speed', 'guidance_turn_card', 'eta_pill',
+    'hv_soc_gauge', 'right_widget', 'speed', 'dial_digits', 'guidance_turn_card', 'eta_pill',
 ];
 const MAP_LAYER_NAMES = ['map_speed', 'map_left', 'map_right'];
 
@@ -895,9 +897,11 @@ class OverlayRenderer {
         if (canShaderHost && cleanMode === 'fullview_dials') {
             effectiveMode = 'fullview_dials';
             if (this.crHostMask) {
-                if (featherMode === 'smart_digits') maskModeNum = 3;
-                else if (featherMode === 'asymmetric_digits') maskModeNum = 4;
-                else maskModeNum = 1;
+                if (featherMode === 'smart_digits' || featherMode === 'asymmetric_digits' || featherMode === 'tight_digits') {
+                    maskModeNum = 3;
+                } else {
+                    maskModeNum = 1;
+                }
             } else {
                 maskModeNum = 0;
             }
@@ -905,12 +909,12 @@ class OverlayRenderer {
         this.hostModeActive = effectiveMode;
 
         const wantsHost = effectiveMode !== 'native';
-        const featherPx = (featherMode === 'smart_digits' || featherMode === 'asymmetric_digits') ? 24
+        const featherPx = (featherMode === 'smart_digits' || featherMode === 'asymmetric_digits' || featherMode === 'tight_digits') ? 26
             : (featherMode === 'tight' ? 36
                 : (featherMode === 'wide' ? 84
                     : (featherMode === 'custom' ? clamp(Math.round(Number(customFeatherPx) || 52), 20, 160) : 52)));
         this.mapFeatherPx = featherPx;
-        this.bezelMaskMode = (maskModeNum === 1 || maskModeNum === 3 || maskModeNum === 4)
+        this.bezelMaskMode = (maskModeNum === 1 || maskModeNum === 3)
             ? 'dials'
             : (maskModeNum === 2 ? 'center' : 'off');
         if (!this.cr) return;
@@ -1631,16 +1635,46 @@ class OverlayRenderer {
             }
             this.lastSummary.speedGpuText = Boolean(this._speedGpu && this._speedGpu.visible);
 
-            // 1a3. Top-Center 5AU Pocket iOS Turn Card (760..1160, 18..114 by default; auto-expands to cover stock ///M badge in bridge/solid mode)
+            // 1a2. Left-Dial Scale '0' Completion Layer (lifts right-half of 210/150/100/60/30 cleanly above tight full-bleed map)
+            const featherChoice = s.mapBezelFeather || 'standard';
+            const tightDigitsActive = (featherChoice === 'smart_digits' || featherChoice === 'asymmetric_digits' || featherChoice === 'tight_digits');
+            const dialDigitsOpt = s.dialDigitsOverlay;
+            const showDialDigits = !isPureNativeMode && !isCenterPanelMode && fullviewMapLive && (
+                (dialDigitsOpt === true || dialDigitsOpt === 'on') ? true
+                    : ((dialDigitsOpt === false || dialDigitsOpt === 'off') ? false : tightDigitsActive)
+            );
+            if (showDialDigits) {
+                const ddNx = clamp(Math.round(Number(s.dialDigitsNudgeX) || 0), -16, 16);
+                const ddNy = clamp(Math.round(Number(s.dialDigitsNudgeY) || 0), -16, 16);
+                const ddRect = {
+                    x: clamp(DIAL_DIGITS_BASE.x + ddNx, 120, 320),
+                    y: clamp(DIAL_DIGITS_BASE.y + ddNy, 80, 220),
+                    w: DIAL_DIGITS_BASE.w,
+                    h: DIAL_DIGITS_BASE.h,
+                };
+                const lDd = this._ensureOrLocal('dial_digits', Object.assign({ target: 'panel', visible: true, z: 13 }, ddRect));
+                const ddKey = 'dial_digits_v1|' + ddRect.w + 'x' + ddRect.h;
+                if (ddKey !== lDd._renderedKey || (this.cr && !lDd.prevBuf)) {
+                    this._paintClusterDialDigits(lDd.cv);
+                    lDd._renderedKey = ddKey;
+                }
+                this._setVisible('dial_digits', true);
+                this._upload('dial_digits');
+            } else {
+                this._setVisible('dial_digits', false);
+            }
+            this.lastSummary.showDialDigits = Boolean(showDialDigits);
+
+            // 1a3. Top-Center 5AU Pocket iOS Turn Card (strictly inside top black bar y=12..96 or y=12..107 over ///M; never overlaps map y>=108)
             if (showClusterTurnCard) {
                 const tcNx = clamp(Number(s.turnCardNudgeX) || 0, -520, 520);
-                const tcNy = clamp(Number(s.turnCardNudgeY) || 0, -18, 500);
+                const tcNy = clamp(Number(s.turnCardNudgeY) || 0, -12, 500);
                 const tcCustom = Boolean(layoutState && layoutState.customKeys && layoutState.customKeys.guidance_turn_card);
                 const hideStockMBadge = Boolean((turnCardGuide && turnCardGuide.src === 'bridge' && turnCardPlate !== 'none' && turnCardPlate !== 'outline_only') || turnCardPlate === 'glass_solid');
                 const effTurnPlate = hideStockMBadge
                     ? (turnCardPlate === 'glass_frost' ? 'frost_solid' : 'glass_solid')
                     : turnCardPlate;
-                const baseCardH = hideStockMBadge ? (TURN_CARD_BASE.h + 12) : TURN_CARD_BASE.h;
+                const baseCardH = hideStockMBadge ? 95 : TURN_CARD_BASE.h;
                 const tcW = Math.round(TURN_CARD_BASE.w * turnCardScale);
                 const tcH = Math.round(baseCardH * turnCardScale);
                 const tcScaledBase = {
@@ -3235,6 +3269,75 @@ class OverlayRenderer {
         }
     }
 
+    _paintClusterDialDigits(cv) {
+        cv.clear(COL.clear);
+        const d = cv.d;
+        const cw = cv.w;
+        const ch = cv.h;
+        const ox = DIAL_DIGITS_BASE.x;
+        const oy = DIAL_DIGITS_BASE.y;
+
+        const sdRoundBox = (dx, dy, bx, by, r) => {
+            const qx = Math.abs(dx) - (bx - r);
+            const qy = Math.abs(dy) - (by - r);
+            const px = qx > 0 ? qx : 0;
+            const py = qy > 0 ? qy : 0;
+            return Math.sqrt(px * px + py * py) + Math.min(Math.max(qx, qy), 0) - r;
+        };
+
+        const putSdfStroke = (x0, x1, y0, y1, distFn) => {
+            const lx0 = clamp(Math.floor(x0 - ox), 0, cw - 1);
+            const lx1 = clamp(Math.ceil(x1 - ox), 0, cw - 1);
+            const ly0 = clamp(Math.floor(y0 - oy), 0, ch - 1);
+            const ly1 = clamp(Math.ceil(y1 - oy), 0, ch - 1);
+            for (let ly = ly0; ly <= ly1; ly++) {
+                const wy = oy + ly;
+                const row = ly * cw;
+                for (let lx = lx0; lx <= lx1; lx++) {
+                    const wx = ox + lx;
+                    const dist = distFn(wx, wy);
+                    const haloA = clamp((2.2 - dist) / 2.2, 0, 1) * 0.52;
+                    const fillA = clamp((0.65 - dist) / 1.3, 0, 1);
+                    if (haloA <= 0.005 && fillA <= 0.005) continue;
+                    const shA = haloA * (1 - fillA);
+                    const outA = fillA + shA * (1 - fillA);
+                    if (outA <= 0.004) continue;
+                    const r = Math.round((242 * fillA + 8 * shA * (1 - fillA)) / outA);
+                    const g = Math.round((244 * fillA + 12 * shA * (1 - fillA)) / outA);
+                    const b = Math.round((248 * fillA + 18 * shA * (1 - fillA)) / outA);
+                    const a = Math.round(outA * 255);
+                    const idx = (row + lx) * 4;
+                    if (a >= d[idx + 3]) {
+                        d[idx] = r;
+                        d[idx + 1] = g;
+                        d[idx + 2] = b;
+                        d[idx + 3] = a;
+                    }
+                }
+            }
+        };
+
+        const drawZero = (cx, cy) => {
+            const hw = 14.5, hh = 14.25;
+            const ihw = hw - 6.6, ihh = hh - 5.6;
+            putSdfStroke(cx - hw - 3, cx + hw + 3, cy - hh - 3, cy + hh + 3, (wx, wy) => {
+                const dOut = sdRoundBox(wx - cx, wy - cy, hw, hh, 6.0);
+                const dIn = sdRoundBox(wx - cx, wy - cy, ihw, ihh, 1.8);
+                return Math.max(dOut, -dIn);
+            });
+        };
+
+        // Zero-distortion contact-calibrated KOMBI4 scale '0' world centers (1920x720)
+        drawZero(380.5, 152.0); // 210 -> '0'
+        drawZero(268.5, 233.5); // 150 -> '0'
+        drawZero(198.0, 340.0); // 100 -> second '0'
+        drawZero(223.5, 449.0); // 60  -> '0'
+        drawZero(303.0, 550.5); // 30  -> '0'
+        // Crisp top-right horizontal bar tip of '5' in '150' (wx=232..250, wy=219.2..224.8)
+        putSdfStroke(229, 253, 216, 228, (wx, wy) => sdRoundBox(wx - 241.0, wy - 222.0, 9.0, 2.8, 1.4));
+        return true;
+    }
+
     _paintClusterTurnCard(cv, guide, units, plateOpt, scaleOpt, alignOpt, textOffsetXOpt) {
         cv.clear(COL.clear);
         if (!guide) return false;
@@ -3243,28 +3346,29 @@ class OverlayRenderer {
         const plateOn = plateStyle !== 'none' && plateStyle !== 'outline_only';
         const drawTxt = plateOn ? drawTextClean : drawTextOutline;
         const sc = clamp(Number(scaleOpt) || 1.0, 0.75, 1.45);
+        const hFit = Math.min(sc, cv.h / 92);
         const alignMode = (alignOpt === 'center' || alignOpt === 'left') ? alignOpt : 'auto_fit';
         const txtOff = clamp(Math.round(Number(textOffsetXOpt) || 0), -80, 80);
 
-        const padX = Math.max(10, Math.round(14 * sc));
-        const arrowSlotW = Math.round(52 * sc);
-        const innerGap = Math.max(6, Math.round(10 * sc));
+        const padX = Math.max(10, Math.round(13 * sc));
+        const arrowSlotW = Math.round(48 * hFit);
+        const innerGap = Math.max(6, Math.round(9 * sc));
 
         const badge = guide.exitBadge ? String(guide.exitBadge).trim() : '';
-        const badgeFont = Math.max(12, Math.round(16 * sc));
-        const badgeH = Math.max(20, Math.round(26 * sc));
+        const badgeFont = Math.max(12, Math.round(15 * hFit));
+        const badgeH = Math.max(18, Math.round(24 * hFit));
         const bw = badge ? measureExitBadge(cv, badge, badgeFont) : 0;
-        const badgeGap = bw ? Math.max(6, Math.round(10 * sc)) : 0;
+        const badgeGap = bw ? Math.max(6, Math.round(9 * sc)) : 0;
 
         const distStr = guide.dist ? String(guide.dist) : '--';
         const unitStr = guide.unit ? String(guide.unit) : '';
-        const unitFont = Math.max(14, Math.round(20 * sc));
+        const unitFont = Math.max(13, Math.round(19 * hFit));
         const unitW = unitStr ? cv.textWidth(unitStr, unitFont, { font: 'bold' }) : 0;
-        const unitGap = Math.max(4, Math.round(6 * sc));
+        const unitGap = Math.max(4, Math.round(5 * sc));
         const unitReserve = unitStr ? (unitW + unitGap) : 0;
 
-        const distSizes = [36, 30, 26, 22].map((v) => Math.max(15, Math.round(v * sc)));
-        const roadSizes = [22, 19, 17, 15].map((v) => Math.max(12, Math.round(v * sc)));
+        const distSizes = [33, 28, 24, 20].map((v) => Math.max(14, Math.round(v * hFit)));
+        const roadSizes = [21, 18, 16, 14].map((v) => Math.max(12, Math.round(v * hFit)));
         const maxFullTextW = Math.max(60, cv.w - padX * 2 - arrowSlotW - innerGap);
         const maxDistW = Math.max(40, maxFullTextW - (bw + badgeGap) - unitReserve);
         const dFit = fitTextLine(cv, distStr, maxDistW, distSizes, 'bold');
@@ -3280,14 +3384,14 @@ class OverlayRenderer {
         const roadW = cv.textWidth(rFit.text, rFit.size, { font: 'bold' });
         const contentTextW = Math.max(topRowW, roadW);
 
-        const minBoxW = (plateStyle === 'glass_solid' || plateStyle === 'frost_solid') ? Math.round(224 * sc) : Math.round(190 * sc);
+        const minBoxW = (plateStyle === 'glass_solid' || plateStyle === 'frost_solid') ? Math.round(216 * sc) : Math.round(184 * sc);
         const boxW = alignMode === 'auto_fit'
             ? clamp(padX * 2 + arrowSlotW + innerGap + contentTextW + 8, Math.min(cv.w, minBoxW), cv.w)
             : cv.w;
         const boxX = Math.round((cv.w - boxW) / 2);
 
         if (plateStyle !== 'none') {
-            paintNaturalGlassPlate(cv, Math.max(12, Math.round(18 * sc)), {
+            paintNaturalGlassPlate(cv, Math.max(11, Math.round(16 * hFit)), {
                 style: plateStyle,
                 box: { x: boxX, y: 0, w: boxW, h: cv.h },
             });
@@ -3295,17 +3399,17 @@ class OverlayRenderer {
 
         const arrowCx = boxX + padX + Math.round(arrowSlotW * 0.44);
         const arrowCy = Math.round(cv.h / 2);
-        const arrowScale = Math.min(1.25, Math.max(0.62, (cv.h - Math.round(14 * sc)) / 96));
+        const arrowScale = Math.min(1.15, Math.max(0.58, (cv.h - Math.round(12 * hFit)) / 92));
         drawArrow(cv, guide, arrowCx, arrowCy, arrowScale, [244, 248, 255, 255], [108, 126, 150, 225]);
 
         const rxBase = boxX + padX + arrowSlotW + innerGap;
         const rightEdge = boxX + boxW - padX;
         if (badge) {
-            drawExitBadge(cv, badge, rightEdge - bw, Math.max(6, Math.round(14 * sc)), badgeH, badgeFont);
+            drawExitBadge(cv, badge, rightEdge - bw, Math.max(5, Math.round(11 * hFit)), badgeH, badgeFont);
         }
 
-        const distY = Math.round(cv.h * 0.46);
-        const roadY = Math.round(cv.h * 0.80);
+        const distY = Math.round(cv.h * 0.45);
+        const roadY = Math.round(cv.h * 0.81);
 
         if (alignMode === 'center') {
             const availEnd = rightEdge - (bw ? (bw + badgeGap) : 0);
@@ -3450,6 +3554,7 @@ module.exports = {
     HV_SOC_GAUGE_BASE,
     RIGHT_WIDGET_BASE,
     SPEED_BASE,
+    DIAL_DIGITS_BASE,
     TURN_CARD_BASE,
     ETA_PILL_BASE,
     HUD_BASE,

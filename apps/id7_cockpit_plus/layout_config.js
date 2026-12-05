@@ -33,9 +33,9 @@ const DEFAULT_LAYOUT = {
     guidance_turn_card: {
         enabled: true,
         x: 760,
-        y: 18,
+        y: 12,
         w: 400,
-        h: 96,
+        h: 84,
         autoTriggerDistanceMeters: 350,
         dismissDelaySeconds: 2.5,
     },

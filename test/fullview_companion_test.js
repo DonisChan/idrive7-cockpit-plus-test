@@ -160,7 +160,7 @@ function testActivateNoOpWhenWazeAbsent() {
 
 function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
-  assert.strictEqual(appJson.requires['cluster-render'], '2.9.10');
+  assert.strictEqual(appJson.requires['cluster-render'], '2.9.11');
   assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.5');
   assert.strictEqual(appJson.requires['cockpit-fullview'], '1.2.0');
 
@@ -340,7 +340,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   );
 
   const res = patchIdriveApps(idriveRoot);
-  assert.strictEqual(res.clusterRenderVersion, '2.9.10');
+  assert.strictEqual(res.clusterRenderVersion, '2.9.11');
   assert.strictEqual(res.wazeOnClusterVersion, '2.9.5');
   assert.strictEqual(res.robertnWazeAppVersion, '0.6.17');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'yuv_atlas.cpp'), 'utf8'), origAtlas, 'kit/yuv_atlas.cpp must stay untouched for upstream TraceGpu shader hash parity');
@@ -557,7 +557,8 @@ function testClusterWidgetPlateToggles() {
   // 1. Default plate configuration: speed frameless, nav widgets light translucent glass ('glass_light', neutral RGB)
   r.render(model, { enabled: true, mapHostMode: 'fullview_dials', clusterSpeedOverlay: 'on' }, 2000);
   assert.strictEqual(r.layers.guidance_turn_card.visible, true, 'turn card must read maneuver from hn.show when hn.guide is provider string');
-  assert.strictEqual(r.layers.guidance_turn_card.rect.y, 18, 'turn card relocated into 5AU top-center pocket');
+  assert.strictEqual(r.layers.guidance_turn_card.rect.y, 12, 'turn card relocated into 5AU top-center pocket');
+  assert.ok(r.layers.guidance_turn_card.rect.y + r.layers.guidance_turn_card.rect.h <= 107, 'turn card must stay inside top black bar <= 107px without overlapping map');
   assert.strictEqual(r.layers.lane_guidance, undefined, 'cluster lane_guidance layer must be removed (stock OEM cluster lanes used)');
   assert.strictEqual(pxAt(r.layers.speed.cv, 24, 10)[3], 0, 'speed default frameless body sample must be transparent');
   assert.strictEqual(pxAt(r.layers.guidance_turn_card.cv, 6, 10)[3], 0, 'auto_fit turn card outer left margin must stay transparent');

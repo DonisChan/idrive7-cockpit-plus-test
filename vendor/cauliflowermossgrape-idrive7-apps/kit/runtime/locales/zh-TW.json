@@ -364,7 +364,7 @@
   "Frosted smoke glass": "磨砂煙燻玻璃底板",
   "Deep translucent glass": "深色半透明玻璃底板",
   "Solid dark glass (hide M badge)": "實心深色玻璃底板 (徹底遮蓋M標)",
-  "Fit ticks & expose digits (recommended)": "貼合刻度線 + 精準露數字 (推薦)",
+  "Fit ticks & expose digits (recommended)": "貼合刻度線 + 完整顯示數字 (推薦)",
   "Smooth left curve & tight right/top": "順滑左弧露數字 + 右/上下貼合刻度",
   "Thin outline border only": "僅細邊框線 (透明背景)",
   "Turn card alignment": "轉向卡對齊方式",
@@ -405,5 +405,10 @@
   "Media card ambient album backdrop": "多媒體卡片弧形封面背景",
   "Sport (YouSheBiaoTiHei)": "運動字體 (優設標題黑)",
   "Gear display": "當前檔位顯示",
-  "TRIP AVG": "行程平均能耗"
+  "TRIP AVG": "行程平均能耗",
+  "Dial scale digits over map": "地圖上方錶盤刻度數字重繪",
+  "Auto (with fit ticks mode)": "自動 (貼合刻度模式開啟)",
+  "Dial scale digits X offset": "刻度數字水平微調 X",
+  "Dial scale digits Y offset": "刻度數字垂直微調 Y",
+  "Always on": "始終開啟"
 }

@@ -403,7 +403,12 @@
   "Sport (YouSheBiaoTiHei)": "运动字体 (优设标题黑)",
   "Gear display": "当前档位显示",
   "TRIP AVG": "行程平均能耗",
-  "Fit ticks & expose digits (recommended)": "贴合刻度线 + 精准露数字 (推荐)",
+  "Fit ticks & expose digits (recommended)": "贴合刻度线 + 完整显示数字 (推荐)",
   "Smooth left curve & tight right/top": "顺滑左弧露数字 + 右/上下贴合刻度",
-  "Solid dark glass (hide M badge)": "实心深色玻璃底板 (彻底遮盖M标)"
+  "Solid dark glass (hide M badge)": "实心深色玻璃底板 (彻底遮盖M标)",
+  "Dial scale digits over map": "地图上方表盘刻度数字重绘",
+  "Auto (with fit ticks mode)": "自动 (贴合刻度模式开启)",
+  "Dial scale digits X offset": "刻度数字水平微调 X",
+  "Dial scale digits Y offset": "刻度数字垂直微调 Y",
+  "Always on": "始终开启"
 }
