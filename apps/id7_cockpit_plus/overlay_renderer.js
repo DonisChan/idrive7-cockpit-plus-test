@@ -307,7 +307,7 @@ function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 function resolvePlateStyle(val, defStyle) {
     if (val === 'none' || val === false) return 'none';
-    if (val === 'glass' || val === 'glass_light' || val === 'glass_frost' || val === 'outline_only') return val;
+    if (val === 'glass' || val === 'glass_light' || val === 'glass_frost' || val === 'glass_solid' || val === 'frost_solid' || val === 'outline_only') return val;
     if (val === true) return defStyle || 'glass_light';
     return defStyle || 'glass_light';
 }
@@ -567,6 +567,18 @@ function paintNaturalGlassPlate(cv, radius, opts) {
         alpha = 92;
         shadows = [8, 16, 26];
         rimCol = [160, 210, 255, 82];
+        sheenPeak = 20;
+    } else if (style === 'glass_solid') {
+        fillRgb = [10, 12, 16];
+        alpha = 248;
+        shadows = [18, 36, 58];
+        rimCol = [255, 255, 255, 64];
+        sheenPeak = 18;
+    } else if (style === 'frost_solid') {
+        fillRgb = [20, 30, 44];
+        alpha = 248;
+        shadows = [18, 36, 58];
+        rimCol = [160, 210, 255, 88];
         sheenPeak = 20;
     } else if (style === 'outline_only') {
         fillRgb = [12, 16, 22];
@@ -882,16 +894,25 @@ class OverlayRenderer {
         let maskModeNum = 0;
         if (canShaderHost && cleanMode === 'fullview_dials') {
             effectiveMode = 'fullview_dials';
-            maskModeNum = this.crHostMask ? 1 : 0;
+            if (this.crHostMask) {
+                if (featherMode === 'smart_digits') maskModeNum = 3;
+                else if (featherMode === 'asymmetric_digits') maskModeNum = 4;
+                else maskModeNum = 1;
+            } else {
+                maskModeNum = 0;
+            }
         }
         this.hostModeActive = effectiveMode;
 
         const wantsHost = effectiveMode !== 'native';
-        const featherPx = featherMode === 'tight' ? 36
-            : (featherMode === 'wide' ? 84
-                : (featherMode === 'custom' ? clamp(Math.round(Number(customFeatherPx) || 52), 28, 160) : 52));
+        const featherPx = (featherMode === 'smart_digits' || featherMode === 'asymmetric_digits') ? 24
+            : (featherMode === 'tight' ? 36
+                : (featherMode === 'wide' ? 84
+                    : (featherMode === 'custom' ? clamp(Math.round(Number(customFeatherPx) || 52), 20, 160) : 52)));
         this.mapFeatherPx = featherPx;
-        this.bezelMaskMode = maskModeNum === 1 ? 'dials' : (maskModeNum === 2 ? 'center' : (maskModeNum === 3 ? 'standby' : 'off'));
+        this.bezelMaskMode = (maskModeNum === 1 || maskModeNum === 3 || maskModeNum === 4)
+            ? 'dials'
+            : (maskModeNum === 2 ? 'center' : 'off');
         if (!this.cr) return;
 
         const key = effectiveMode + '|' + maskModeNum + '|' + featherPx + '|' + (this.crHostMask ? '1' : '0');
@@ -1610,13 +1631,18 @@ class OverlayRenderer {
             }
             this.lastSummary.speedGpuText = Boolean(this._speedGpu && this._speedGpu.visible);
 
-            // 1a3. Top-Center 5AU Pocket iOS Turn Card (760..1160, 18..114 by default; scalable & alignable above GEAR_WIN)
+            // 1a3. Top-Center 5AU Pocket iOS Turn Card (760..1160, 18..114 by default; auto-expands to cover stock ///M badge in bridge/solid mode)
             if (showClusterTurnCard) {
                 const tcNx = clamp(Number(s.turnCardNudgeX) || 0, -520, 520);
                 const tcNy = clamp(Number(s.turnCardNudgeY) || 0, -18, 500);
                 const tcCustom = Boolean(layoutState && layoutState.customKeys && layoutState.customKeys.guidance_turn_card);
+                const hideStockMBadge = Boolean((turnCardGuide && turnCardGuide.src === 'bridge' && turnCardPlate !== 'none' && turnCardPlate !== 'outline_only') || turnCardPlate === 'glass_solid');
+                const effTurnPlate = hideStockMBadge
+                    ? (turnCardPlate === 'glass_frost' ? 'frost_solid' : 'glass_solid')
+                    : turnCardPlate;
+                const baseCardH = hideStockMBadge ? (TURN_CARD_BASE.h + 12) : TURN_CARD_BASE.h;
                 const tcW = Math.round(TURN_CARD_BASE.w * turnCardScale);
-                const tcH = Math.round(TURN_CARD_BASE.h * turnCardScale);
+                const tcH = Math.round(baseCardH * turnCardScale);
                 const tcScaledBase = {
                     x: 960 - Math.round(tcW / 2),
                     y: TURN_CARD_BASE.y,
@@ -1627,9 +1653,9 @@ class OverlayRenderer {
                     minX: 220, maxX: 1740 - tcScaledBase.w, minY: 0, maxY: 540,
                 });
                 const lTc = this._ensureOrLocal('guidance_turn_card', Object.assign({ target: 'panel', visible: true, z: 15 }, tcRect));
-                const tk = [hudNavKey(turnCardGuide), turnCardPlate, turnCardAlign, turnCardTextOffsetX, tcRect.w + 'x' + tcRect.h, getLanguage()].join('|');
+                const tk = [hudNavKey(turnCardGuide), effTurnPlate, hideStockMBadge ? 1 : 0, turnCardAlign, turnCardTextOffsetX, tcRect.w + 'x' + tcRect.h, getLanguage()].join('|');
                 if (tk !== lTc._renderedKey || (this.cr && !lTc.prevBuf)) {
-                    this._paintClusterTurnCard(lTc.cv, turnCardGuide, units, turnCardPlate, turnCardScale, turnCardAlign, turnCardTextOffsetX);
+                    this._paintClusterTurnCard(lTc.cv, turnCardGuide, units, effTurnPlate, turnCardScale, turnCardAlign, turnCardTextOffsetX);
                     lTc._renderedKey = tk;
                 }
                 this._setVisible('guidance_turn_card', true);
@@ -3254,8 +3280,9 @@ class OverlayRenderer {
         const roadW = cv.textWidth(rFit.text, rFit.size, { font: 'bold' });
         const contentTextW = Math.max(topRowW, roadW);
 
+        const minBoxW = (plateStyle === 'glass_solid' || plateStyle === 'frost_solid') ? Math.round(224 * sc) : Math.round(190 * sc);
         const boxW = alignMode === 'auto_fit'
-            ? clamp(padX * 2 + arrowSlotW + innerGap + contentTextW + 8, Math.min(cv.w, Math.round(190 * sc)), cv.w)
+            ? clamp(padX * 2 + arrowSlotW + innerGap + contentTextW + 8, Math.min(cv.w, minBoxW), cv.w)
             : cv.w;
         const boxX = Math.round((cv.w - boxW) / 2);
 
