@@ -160,7 +160,7 @@ function testActivateNoOpWhenWazeAbsent() {
 
 function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
-  assert.strictEqual(appJson.requires['cluster-render'], '2.9.11');
+  assert.strictEqual(appJson.requires['cluster-render'], '2.9.12');
   assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.5');
   assert.strictEqual(appJson.requires['cockpit-fullview'], '1.2.0');
 
@@ -340,7 +340,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   );
 
   const res = patchIdriveApps(idriveRoot);
-  assert.strictEqual(res.clusterRenderVersion, '2.9.11');
+  assert.strictEqual(res.clusterRenderVersion, '2.9.12');
   assert.strictEqual(res.wazeOnClusterVersion, '2.9.5');
   assert.strictEqual(res.robertnWazeAppVersion, '0.6.17');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'yuv_atlas.cpp'), 'utf8'), origAtlas, 'kit/yuv_atlas.cpp must stay untouched for upstream TraceGpu shader hash parity');
@@ -443,7 +443,7 @@ function testOverlayRendererFullviewMapHost() {
   const lastHost = calls.hosts[calls.hosts.length - 1];
   assert.strictEqual(lastHost.into, 'panel');
   assert.deepStrictEqual(lastHost.opts, {
-    target: 'map', x: 144, y: 76, w: 1632, h: 540, src_x: 0, src_y: 50, src_w: 1088, src_h: 360, shown: 1, mask_mode: 1, mask_feather: 52
+    target: 'map', x: 144, y: 76, w: 1632, h: 540, src_x: 0, src_y: 50, src_w: 1088, src_h: 360, shown: 1, mask_mode: 1, mask_feather: 52, mask_alpha: 50
   });
   assert.strictEqual(calls.effects.length, 0, 'video-shader cutout must NOT create any separate effect layer');
   assert.strictEqual(r.lastSummary.bezelMaskMode, 'dials');

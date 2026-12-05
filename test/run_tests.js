@@ -3295,7 +3295,7 @@ function inBox(x, y, box) {
         assert.strictEqual(appSpec.id, 'id7_cockpit_plus');
         assert.strictEqual(appSpec.title, 'Cockpit+');
         assert.strictEqual(appSpec.loggingId, 'OA7C');
-        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.11');
+        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.12');
         assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.5');
         assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.2.0');
         assert(!appSpec.npmFiles, 'jpeg_decoder.js must be bundled directly without npmFiles');
@@ -3476,23 +3476,23 @@ function inBox(x, y, box) {
         assert.strictEqual(lastHost3.mask_mode, 1);
         assert.strictEqual(lastHost3.mask_feather, 84);
 
-        // 1c2. Custom feather width ('custom' + mapBezelFeatherCustomPx = 44 -> sends mask_feather: 44)
+        // 1c2. Custom feather width ('custom' + mapBezelFeatherCustomPx = 44 -> sends mask_feather: 44, mask_alpha: 50)
         r1.render(model, { enabled: true, mapHostMode: 'fullview_dials', mapBezelFeather: 'custom', mapBezelFeatherCustomPx: 44 }, 2000);
         await wait(50);
         const hostCustom = env1.ops.filter((o) => o.op === 'host').pop();
         assert.strictEqual(hostCustom.mask_mode, 1);
         assert.strictEqual(hostCustom.mask_feather, 44);
+        assert.strictEqual(hostCustom.mask_alpha, 50);
         assert.strictEqual(r1.lastSummary.mapFeatherPx, 44);
-        assert.strictEqual(r1.lastSummary.showDialDigits, false, 'dial_digits stays off in standard/custom modes by default');
 
-        // 1c3. Tight-to-ticks + dial digits completion ('smart_digits' -> mask_mode: 3, mask_feather: 26, dial_digits visible)
-        r1.render(model, { enabled: true, mapHostMode: 'fullview_dials', mapBezelFeather: 'smart_digits' }, 2100);
+        // 1c3. Tight fit ticks + custom feather opacity ('smart_digits' + mapBezelFeatherAlpha = '20' -> sends mask_mode: 3, mask_feather: 26, mask_alpha: 20)
+        r1.render(model, { enabled: true, mapHostMode: 'fullview_dials', mapBezelFeather: 'smart_digits', mapBezelFeatherAlpha: '20' }, 2100);
         await wait(50);
         const hostSmart = env1.ops.filter((o) => o.op === 'host').pop();
         assert.strictEqual(hostSmart.mask_mode, 3);
         assert.strictEqual(hostSmart.mask_feather, 26);
-        assert.strictEqual(r1.lastSummary.showDialDigits, true, 'smart_digits auto-enables dial_digits overlay');
-        assert.strictEqual(r1.layers.dial_digits && r1.layers.dial_digits.visible, true);
+        assert.strictEqual(hostSmart.mask_alpha, 20);
+        assert.strictEqual(r1.layers.dial_digits, undefined, 'dial_digits overlay must be removed');
 
         // 1d. Center Small Map ('center_panel' / legacy 'center'):
         // Unhosts map back to native BMW 0x100 slot (preserving OEM cutout + OEM speed box) while keeping

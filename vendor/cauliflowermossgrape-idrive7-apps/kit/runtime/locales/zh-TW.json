@@ -410,5 +410,16 @@
   "Auto (with fit ticks mode)": "自動 (貼合刻度模式開啟)",
   "Dial scale digits X offset": "刻度數字水平微調 X",
   "Dial scale digits Y offset": "刻度數字垂直微調 Y",
-  "Always on": "始終開啟"
+  "Always on": "始終開啟",
+  "Tight fit ticks 26 px": "緊貼刻度線 26 px (最大視野)",
+  "Bezel fade opacity": "錶圈羽化邊緣不透明度",
+  "10% (ultra transparent)": "10% (極透顯數字)",
+  "20% (very transparent)": "20% (很透顯數字)",
+  "30% (light)": "30% (較透顯數字)",
+  "40% (soft)": "40% (微透)",
+  "50% (standard)": "50% (標準均衡)",
+  "60% (medium)": "60% (偏實)",
+  "70% (solid)": "70% (較實)",
+  "80% (dense)": "80% (飽滿)",
+  "90% (full bleed)": "90% (極實鋪滿)"
 }

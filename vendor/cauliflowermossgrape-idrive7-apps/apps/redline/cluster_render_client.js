@@ -746,6 +746,7 @@ class ClusterRender extends EventEmitter {
         if (opts.mask_mode) {
             m.mask_mode = opts.mask_mode;
             if (opts.mask_feather !== undefined) m.mask_feather = opts.mask_feather;
+            if (opts.mask_alpha !== undefined) m.mask_alpha = opts.mask_alpha;
         }
         return m;
     }
