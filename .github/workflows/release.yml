@@ -75,9 +75,15 @@ jobs:
           rm -rf /tmp/up && mkdir -p /tmp/up
           git clone -q https://github.com/robertnisipeanu/idrive-apps.git /tmp/up/idrive-apps
           git -C /tmp/up/idrive-apps checkout -q -B main "${{ steps.meta.outputs.idrive_sha }}"
+          for t in $(git -C /tmp/up/idrive-apps tag); do
+            git -C /tmp/up/idrive-apps merge-base --is-ancestor "$t" HEAD 2>/dev/null || git -C /tmp/up/idrive-apps tag -d "$t" >/dev/null
+          done
 
           git clone -q https://github.com/robertnisipeanu/mgu-store.git /tmp/up/mgu-store
           git -C /tmp/up/mgu-store checkout -q -B main "${{ steps.meta.outputs.mgu_store_sha }}"
+          for t in $(git -C /tmp/up/mgu-store tag); do
+            git -C /tmp/up/mgu-store merge-base --is-ancestor "$t" HEAD 2>/dev/null || git -C /tmp/up/mgu-store tag -d "$t" >/dev/null
+          done
 
           node native/fullview-patch.js --idrive-apps /tmp/up/idrive-apps --mgu-store /tmp/up/mgu-store
 
