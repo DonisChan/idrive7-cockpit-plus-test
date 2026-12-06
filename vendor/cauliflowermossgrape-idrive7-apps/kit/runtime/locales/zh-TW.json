@@ -354,6 +354,7 @@
   "Step": "步長",
   "Display language": "介面語言",
   "Follow build default": "跟隨編譯預設語言",
+  "Follow car language (Auto)": "跟隨車機系統語言 (自動)",
   "Simplified Chinese": "簡體中文",
   "Traditional Chinese": "繁體中文",
   "English": "English",
@@ -402,5 +403,16 @@
   "Media card ambient album backdrop": "多媒體卡片弧形封面背景",
   "Sport (YouSheBiaoTiHei)": "運動字體 (優設標題黑)",
   "Gear display": "當前檔位顯示",
-  "TRIP AVG": "行程平均能耗"
+  "TRIP AVG": "行程平均能耗",
+  "Small/native map zoom": "小地圖/原廠地圖縮放倍率",
+  "1.0x (Wide, full view)": "1.0x (廣角全視野)",
+  "1.1x": "1.1x",
+  "1.2x": "1.2x",
+  "1.3x": "1.3x",
+  "1.4x (default)": "1.4x (預設)",
+  "1.5x (Closest, 1:1 crop)": "1.5x (最近 1:1 裁切)",
+  "No Alert Preview Active": "目前無預警預覽",
+  "Tap any alert below to auto-switch Right Widget & HUD for 30s": "點擊下方任意預警，自動在右側卡片與 HUD 預覽 30 秒",
+  "Dismissed via BC: ": "已透過 BC 關閉：",
+  "Showing: ": "正在預覽："
 }

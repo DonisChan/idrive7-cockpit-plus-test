@@ -27,7 +27,7 @@ function parseArgs(argv) {
   const opts = {
     repo: process.env.GITHUB_REPOSITORY || 'Hyperionism/idrive7-cockpit-plus',
     tag: '',
-    language: 'zh-CN',
+    language: 'en',
     extraCatalogs: [],
     dryRun: false
   };

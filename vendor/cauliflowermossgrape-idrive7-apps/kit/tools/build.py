@@ -520,6 +520,8 @@ def build_start_widget(spec, app_id, icon_src, out, pkg_out=None):
 
 def build(app_id, language='en', omit_sdk=False):
     raw_spec = json.load(open(os.path.join(APPS, app_id, 'app.json'), encoding='utf-8'))
+    spec_en = localize_spec(copy.deepcopy(raw_spec), 'en')
+    spec_en.setdefault('id', app_id)
     spec = localize_spec(raw_spec, language)
     spec.setdefault('id', app_id)
     ver = spec['version']
@@ -535,18 +537,34 @@ def build(app_id, language='en', omit_sdk=False):
     missing = fit_to_unit(manifest, spec)
     for what, loses in missing.items():
         print('  this unit has no %s - built without it: %s' % (what, loses))
-    xml, uidesc, strings, state_ids = build_ui(spec, language)
-    unicode_resources(uidesc, strings, language)
-    for lang, tbl in spec.get('strings', {}).items():
-        strings.update(tbl)
+    xml, uidesc, strings_en, state_ids = build_ui(spec_en, 'en')
+    unicode_resources(uidesc, strings_en, 'en')
+    for _lang, tbl in spec_en.get('strings', {}).items():
+        strings_en.update(tbl)
+    strings_en['SID_APP_LANG_DETECT'] = 'en'
+    if len(strings_en) > 1024:
+        raise ValueError('HMI string bundle exceeds the verified 1024-resource budget')
+
+    strings_cn = None
+    if 'zh-CN' in languages():
+        spec_cn = localize_spec(copy.deepcopy(raw_spec), 'zh-CN')
+        spec_cn.setdefault('id', app_id)
+        _xml_cn, uidesc_cn, raw_strings_cn, _ = build_ui(spec_cn, 'zh-CN')
+        unicode_resources(uidesc_cn, raw_strings_cn, 'zh-CN')
+        for _lang, tbl in spec_cn.get('strings', {}).items():
+            raw_strings_cn.update(tbl)
+        raw_strings_cn['SID_APP_LANG_DETECT'] = 'zh-CN'
+        strings_cn = raw_strings_cn
+
     strings_tw = None
-    if language == 'zh-CN' and 'zh-TW' in languages():
+    if 'zh-TW' in languages():
         spec_tw = localize_spec(copy.deepcopy(raw_spec), 'zh-TW')
         spec_tw.setdefault('id', app_id)
         _xml_tw, uidesc_tw, raw_strings_tw, _ = build_ui(spec_tw, 'zh-TW')
         unicode_resources(uidesc_tw, raw_strings_tw, 'zh-TW')
         for _lang, tbl in spec_tw.get('strings', {}).items():
             raw_strings_tw.update(tbl)
+        raw_strings_tw['SID_APP_LANG_DETECT'] = 'zh-TW'
         strings_tw = raw_strings_tw
 
     # --- source/ (the npm package) ---
@@ -626,7 +644,7 @@ def build(app_id, language='en', omit_sdk=False):
     # kit runtime
     kr = os.path.join(KIT, 'runtime')
     for f in os.listdir(kr):
-        if f in ('locales', 'credits.js') and language == 'en':
+        if f == 'credits.js' and language == 'en':
             continue
         p = os.path.join(kr, f)
         if os.path.isdir(p):
@@ -640,9 +658,11 @@ def build(app_id, language='en', omit_sdk=False):
             ufp = os.path.join(src, 'javascript', 'kit', 'fonts', unused_font)
             if os.path.exists(ufp):
                 os.remove(ufp)
-    rt_spec = {k: spec.get(k) for k in ('id', 'title', 'version', 'screens', 'settings', 'config', 'startWidget')}
+    rt_spec = {k: spec_en.get(k) for k in ('id', 'title', 'version', 'screens', 'settings', 'config', 'startWidget')}
     rt_spec['stateIds'] = state_ids
     json.dump(rt_spec, open(os.path.join(src, 'javascript', 'kit', 'app-spec.json'), 'w', encoding='utf-8', newline='\n'), indent=1)
+    rhmi_static = {k: v for k, v in strings_en.items() if not k.startswith('SID_CN_DYNAMIC_') and k != 'SID_APP_LANG_DETECT'}
+    json.dump(rhmi_static, open(os.path.join(src, 'javascript', 'kit', 'rhmi-strings.json'), 'w', encoding='utf-8', newline='\n'), ensure_ascii=False)
     locale = {'language': language, 'strings': load_locale(language)}
     json.dump(locale, open(os.path.join(src, 'javascript', 'kit', 'locale.json'), 'w', encoding='utf-8', newline='\n'), ensure_ascii=False)
     if not omit_sdk:
@@ -688,7 +708,12 @@ def build(app_id, language='en', omit_sdk=False):
     open(os.path.join(pr, 'uiDescriptions', 'ID7', 'application.xml'), 'w', encoding='utf-8', newline='\n').write(xml)
     json.dump(uidesc, open(os.path.join(pr, 'uiDescriptions', 'ID7', 'uiDescription.json'), 'w', encoding='utf-8', newline='\n'), indent=1)
     for lang in LANGS:
-        tbl_out = strings_tw if (lang == 'zh_TW' and strings_tw is not None) else strings
+        if lang == 'zh_CN' and strings_cn is not None:
+            tbl_out = strings_cn
+        elif lang == 'zh_TW' and strings_tw is not None:
+            tbl_out = strings_tw
+        else:
+            tbl_out = strings_en
         json.dump(tbl_out, open(os.path.join(pr, 'variantGroups', 'Common', 'texts', lang + '.json'), 'w', encoding='utf-8', newline='\n'), ensure_ascii=False)
     make_icon(spec, os.path.join(pr, 'variantGroups', 'Common', 'images', icon))
 
@@ -706,7 +731,12 @@ def build(app_id, language='en', omit_sdk=False):
     open(os.path.join(ir, 'uiDescription', 'application.xml'), 'w', encoding='utf-8', newline='\n').write(xml)
     json.dump(uidesc, open(os.path.join(ir, 'uiDescription', 'uiDescription.json'), 'w', encoding='utf-8', newline='\n'), indent=1)
     for lang in LANGS:
-        tbl_out = strings_tw if (lang == 'zh_TW' and strings_tw is not None) else strings
+        if lang == 'zh_CN' and strings_cn is not None:
+            tbl_out = strings_cn
+        elif lang == 'zh_TW' and strings_tw is not None:
+            tbl_out = strings_tw
+        else:
+            tbl_out = strings_en
         json.dump(tbl_out, open(os.path.join(ir, 'strings', lang + '.json'), 'w', encoding='utf-8', newline='\n'), ensure_ascii=False)
     shutil.copy(os.path.join(pr, 'variantGroups', 'Common', 'images', icon), os.path.join(ir, 'resources', icon))
     if spec.get('startWidget'):

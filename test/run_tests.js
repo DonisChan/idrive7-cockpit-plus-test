@@ -3292,7 +3292,7 @@ function inBox(x, y, box) {
         assert.strictEqual(appSpec.title, 'Cockpit+');
         assert.strictEqual(appSpec.loggingId, 'OA7C');
         assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.9');
-        assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.5');
+        assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.6');
         assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.1.0');
         assert(!appSpec.npmFiles, 'jpeg_decoder.js must be bundled directly without npmFiles');
         assert(fs.existsSync(path.join(APP_DIR, 'jpeg_decoder.js')));
@@ -3664,6 +3664,8 @@ function inBox(x, y, box) {
         assert.strictEqual(s1.everActive, true);
         assert.strictEqual(s1.title, 'Song A');
         const initialStartMs = s1.trackSinceMs;
+        const callsAfterInitial = coverCalls;
+        assert.strictEqual(callsAfterInitial, 1, 'Initial track with no cover must schedule cover refetch');
 
         // 2. CarPlay dynamic lyric changes `firstLineText` while `artist` & `trackId` stay identical -> preserves timer & skips cover refetch!
         mt.feedHmiMetadata({
@@ -3676,7 +3678,7 @@ function inBox(x, y, box) {
         const sLyric = mt.snapshot(12050, false);
         assert.strictEqual(sLyric.title, 'Lyric line 2...');
         assert.strictEqual(sLyric.trackSinceMs, initialStartMs, 'Lyric updates must preserve trackSinceMs without resetting card');
-        assert.strictEqual(coverCalls, 0, 'Lyric updates must not trigger redundant cover refetch');
+        assert.strictEqual(coverCalls, callsAfterInitial, 'Lyric updates must not trigger redundant cover refetch');
 
         // 3. Transient empty metadata + totalSize:0 cover drop during CarPlay buffer glitch / voice ducking holds active media (5000ms) instead of flashing TPMS!
         mt.feedHmiMetadata({ firstLineText: '', secondLineText: '' }, 13000);
@@ -4095,6 +4097,189 @@ function inBox(x, y, box) {
         assert.strictEqual(rClean.lastSummary.panelAllowed, false, 'Active call must keep panel 0x203 yielded so Call Card stays visible instead of BC Music');
         assert.strictEqual(rClean.lastSummary.hudYieldedToNav, false, 'Active call allows HUD telemetry back');
         rClean.close();
+    });
+
+    /* 35. v0.9.23 Regression Suite: Zoom, Native 0x100 Nav, i18n, Marquee, BC Shadows, Gearbox UDS, BT/USB Media, Disconnected FullView Speed */
+    await test('v0.9.23 regressions: native zoom, 0x100 turn/ETA, multi-lang RHMI, marquee, BC shadows, EGS polling, BT/USB media, CarPlay speed guard', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v0923-reg-'));
+        const zoomFile = path.join(tmpDir, 'native-zoom');
+        const wazeFile = path.join(tmpDir, 'waze-status.json');
+        const crFile = path.join(tmpDir, 'cr-status.txt');
+        fs.writeFileSync(crFile, '');
+        fs.writeFileSync(wazeFile, JSON.stringify({ state: 'idle', target: 'panel', reason: "Waiting for the phone's map" }));
+
+        const modelBase = {
+            units: unitsMod.METRIC_PRESET,
+            profile: { vehicleType: 'ice', engineOn: true, mode: 'gas_warm', isEv: false, isCold: false, alert: null },
+            efficiency: { fuelLPer100km: 7.4, tripAvgFuelL100: 7.9 },
+            telemetry: {
+                speedKmh: 68, rpm: 1950, stage: 'D', program: 'D', gear: 5,
+                oilTempC: 92, coolantTempC: 90, gearboxOilC: 76, tripDistKm: 24.5, frangeKm: 420,
+                v12: 14.2, soc12: 88, navRouteActive: true,
+                hudNav: {
+                    routeActive: true,
+                    turnDistMeters: 180,
+                    show: { arrow: 'right', dist: '180', unit: 'm', road: 'Main St', src: 'carplay' },
+                    eta: { text: '19:45', remainSec: 900, remainMeters: 11200 },
+                },
+            },
+        };
+
+        // 1. Disconnected CarPlay FullView speed guard (Item 9) & nativeMapZoom writer (Item 1)
+        class GuardCR extends EventEmitter {
+            constructor() { super(); this._n = 1; this.targets = 'map:1088x480,panel:1920x720'; this.hostMask = true; this.hostLayers = true; this.texts = false; this.created = []; }
+            connect() { this.emit('ready'); }
+            close() {}
+            image(opts) { const ref = this._n++; this.created.push(Object.assign({ ref }, opts)); return ref; }
+            pixels() { return true; }
+            set() {}
+            host() {}
+            unhost() {}
+        }
+        const rGuard = new OverlayRenderer({ ClusterRender: GuardCR, allowPanel: true, wazeStatusPath: wazeFile, crStatusPath: crFile, nativeZoomPath: zoomFile });
+        rGuard.connect();
+        rGuard.cr.emit('host', 'map', { into: 'panel' });
+        rGuard.cr.emit('hosting', 'map', { state: 'live' });
+        rGuard.render(modelBase, { enabled: true, mapHostMode: 'fullview_dials', nativeMapZoom: '120' }, 1000);
+        assert.strictEqual(rGuard.lastSummary.showClusterSpeed, false, 'FullView auto speed MUST stay hidden when CarPlay is not connected (wazeStatus=idle)');
+        assert.strictEqual(fs.readFileSync(zoomFile, 'utf8').trim(), '120', 'nativeMapZoom setting must write atomically to nativeZoomPath');
+
+        // Once CarPlay stream is actually showing, FullView auto speed enables cleanly
+        fs.writeFileSync(wazeFile, JSON.stringify({ state: 'showing', target: 'panel' }));
+        rGuard.render(modelBase, { enabled: true, mapHostMode: 'fullview_dials', nativeMapZoom: '100' }, 1600);
+        assert.strictEqual(rGuard.lastSummary.showClusterSpeed, true, 'FullView auto speed must show once waze-on-cluster is actively showing');
+        assert.strictEqual(fs.readFileSync(zoomFile, 'utf8').trim(), '100', 'nativeMapZoom update to 1.0x must write 100');
+
+        // 2. Pure Native mode (0x100) Turn Card & ETA Pill with toggles and position nudges (Item 2)
+        rGuard.render(modelBase, {
+            enabled: true, mapHostMode: 'native', clusterTurnCard: true, clusterEtaPill: true,
+            turnCardNudgeX: 40, turnCardNudgeY: 20, etaPillNudgeX: -30, etaPillNudgeY: -25,
+        }, 2200);
+        assert.strictEqual(rGuard.lastSummary.panelAllowed, false, 'Pure Native mode releases panel 0x203');
+        assert.strictEqual(rGuard.lastSummary.showNativeMapTurnCard, true, 'Pure Native mode renders turn card on 0x100');
+        assert.strictEqual(rGuard.lastSummary.showNativeMapEtaPill, true, 'Pure Native mode renders ETA pill on 0x100');
+        assert.strictEqual(rGuard.layers.map_turn_card.target, 'map');
+        assert.strictEqual(rGuard.layers.map_turn_card.visible, true);
+        assert.strictEqual(rGuard.layers.map_eta_pill.target, 'map');
+        assert.strictEqual(rGuard.layers.map_eta_pill.visible, true);
+        const mtcCreated = rGuard.cr.created.find((c) => c.target === 'map' && c.z === 22);
+        const mepCreated = rGuard.cr.created.find((c) => c.target === 'map' && c.z === 21);
+        assert(mtcCreated && mtcCreated.contend === false, 'map_turn_card must use contend: false');
+        assert(mepCreated && mepCreated.contend === false, 'map_eta_pill must use contend: false');
+        assert(rGuard.layers.map_turn_card.rect.x > 354, 'turnCardNudgeX must shift map_turn_card right');
+        assert(rGuard.layers.map_turn_card.rect.y > 12, 'turnCardNudgeY must shift map_turn_card down');
+        assert(rGuard.layers.map_eta_pill.rect.x < 364, 'etaPillNudgeX must shift map_eta_pill left');
+        assert(rGuard.layers.map_eta_pill.rect.y < 422, 'etaPillNudgeY must shift map_eta_pill up');
+
+        // Toggling turn card & ETA off in Pure Native mode hides both 0x100 layers
+        rGuard.render(modelBase, { enabled: true, mapHostMode: 'native', clusterTurnCard: false, clusterEtaPill: false }, 2800);
+        assert.strictEqual(rGuard.lastSummary.showNativeMapTurnCard, false);
+        assert.strictEqual(rGuard.lastSummary.showNativeMapEtaPill, false);
+        assert.strictEqual(rGuard.layers.map_turn_card.visible, false);
+        assert.strictEqual(rGuard.layers.map_eta_pill.visible, false);
+        rGuard.close();
+
+        // 3. Multi-language RHMI bundle & runtime i18n auto-follow (Item 4)
+        const i18nMod = require(path.join(ROOT, 'vendor', 'cauliflowermossgrape-idrive7-apps', 'kit', 'runtime', 'i18n'));
+        assert.strictEqual(i18nMod.normalizeLanguage('en_US.UTF-8'), 'en');
+        assert.strictEqual(i18nMod.normalizeLanguage('de_DE'), 'en');
+        assert.strictEqual(i18nMod.normalizeLanguage('zh_CN'), 'zh-CN');
+        assert.strictEqual(i18nMod.normalizeLanguage('zh_TW'), 'zh-TW');
+        i18nMod.setSystemLanguage('zh_CN');
+        assert.strictEqual(i18nMod.setLanguage('auto'), 'zh-CN');
+        i18nMod.setSystemLanguage('en_GB');
+        assert.strictEqual(i18nMod.setLanguage('auto'), 'en');
+        i18nMod.setSystemLanguage(null);
+        i18nMod.setLanguage('en');
+
+        const distAppDir = path.join(ROOT, 'dist', 'id7_cockpit_plus');
+        if (fs.existsSync(path.join(distAppDir, 'rhmiData', 'strings', 'en_US.json'))) {
+            const enStr = JSON.parse(fs.readFileSync(path.join(distAppDir, 'rhmiData', 'strings', 'en_US.json'), 'utf8'));
+            const deStr = JSON.parse(fs.readFileSync(path.join(distAppDir, 'rhmiData', 'strings', 'de_DE.json'), 'utf8'));
+            const cnStr = JSON.parse(fs.readFileSync(path.join(distAppDir, 'rhmiData', 'strings', 'zh_CN.json'), 'utf8'));
+            const twStr = JSON.parse(fs.readFileSync(path.join(distAppDir, 'rhmiData', 'strings', 'zh_TW.json'), 'utf8'));
+            assert.strictEqual(enStr.SID_APP_LANG_DETECT, 'en');
+            assert.strictEqual(deStr.SID_APP_LANG_DETECT, 'en');
+            assert.strictEqual(cnStr.SID_APP_LANG_DETECT, 'zh-CN');
+            assert.strictEqual(twStr.SID_APP_LANG_DETECT, 'zh-TW');
+            assert.strictEqual(enStr.SID_ID7_COCKPIT_PLUS_CLUSTER_TITLE, 'Cluster', 'en_US.json must have English submenu titles');
+            assert.strictEqual(deStr.SID_ID7_COCKPIT_PLUS_CLUSTER_TITLE, 'Cluster', 'de_DE.json must fall back to English, not Chinese');
+            assert.notStrictEqual(cnStr.SID_ID7_COCKPIT_PLUS_CLUSTER_TITLE, 'Cluster', 'zh_CN.json must have Chinese submenu titles');
+            assert(fs.existsSync(path.join(distAppDir, 'source', 'javascript', 'kit', 'rhmi-strings.json')), 'rhmi-strings.json must be emitted for runtime submenu switching');
+            const rtSpec = JSON.parse(fs.readFileSync(path.join(distAppDir, 'source', 'javascript', 'kit', 'app-spec.json'), 'utf8'));
+            const wmSetting = rtSpec.settings.find((x) => x.key === 'widgetMedia');
+            assert.strictEqual(wmSetting.label, 'Right widget: Media playback', 'app-spec.json must retain canonical English keys');
+        }
+
+        // 4. Smooth Lyrics Marquee + titleSinceMs reset on lyric change (Item 5)
+        const { computeTitleMarquee } = require(path.join(APP_DIR, 'media_tracker'));
+        const { Canvas } = require(path.join(ROOT, 'vendor', 'cauliflowermossgrape-idrive7-apps', 'kit', 'runtime', 'canvas'));
+        const mqCv = new Canvas(420, 60);
+        const shortMq = computeTitleMarquee(mqCv, 'Midnight City', 392, [38, 35, 32], 32, 2000);
+        assert.strictEqual(shortMq.scrolling, false);
+        assert.strictEqual(shortMq.offsetPx, 0);
+        const longLyric = 'When the streetlights shimmer across the midnight boulevard we keep driving forward together';
+        const mq0 = computeTitleMarquee(mqCv, longLyric, 392, [38, 35, 32], 32, 0);
+        const mqMid = computeTitleMarquee(mqCv, longLyric, 392, [38, 35, 32], 32, 1800);
+        assert.strictEqual(mq0.scrolling, true);
+        assert.strictEqual(mq0.offsetPx, 0, 'Marquee must start at left edge (0px)');
+        assert(mqMid.offsetPx > 0 && mqMid.offsetPx <= mq0.overflow, 'Marquee must advance smoothly right');
+
+        // 5. BT/USB playback: stale CarPlayMedia PAUSED must not pause advancing BT/USB; lyrics preserved; cover refetch on 1st track (Item 8)
+        const mt = new MediaTracker();
+        let coverQueries = 0;
+        mt._hmiSub = { proxy: { getValue: (k) => { if (k === 'coverArt') coverQueries++; return Promise.resolve(null); } } };
+        mt.feedMediaPlayerState('PAUSED', 1000);
+        mt.feedHmiMainMenuMetadata({ firstLineText: 'Artist Name', secondLineText: 'Album Name', thirdLineText: 'Static Album Tag' });
+        mt.feedHmiMetadata({ firstLineText: 'First Lyric Line Over Bluetooth', firstLineType: 0, secondLineText: 'Artist Name', secondLineType: 1, trackId: 42 }, 1500);
+        mt.feedHmiProgress({ elapsed: 10, total: 240, hasProgress: true }, 2000);
+        mt.feedHmiProgress({ elapsed: 12, total: 240, hasProgress: true }, 4000);
+        mt.feedMediaPlayerState('PAUSED', 4200); // stale CarPlayMedia pause must NOT override active BT/USB!
+        const btSnap1 = mt.snapshot(4300, false);
+        assert.strictEqual(btSnap1.playing, true, 'Advancing BT/USB progress must stay playing=true despite stale CarPlayMedia PAUSED');
+        assert.strictEqual(btSnap1.title, 'First Lyric Line Over Bluetooth', 'BT/USB UNDEFINED-type lyrics must not be overwritten by hmiMainThird');
+        const ts1 = btSnap1.titleSinceMs;
+        // Next lyric line within same trackId resets titleSinceMs so marquee starts from left!
+        mt.feedHmiMetadata({ firstLineText: 'Second Lyric Line Over Bluetooth', firstLineType: 0, secondLineText: 'Artist Name', secondLineType: 1, trackId: 42 }, 7000);
+        const btSnap2 = mt.snapshot(7100, false);
+        assert.strictEqual(btSnap2.title, 'Second Lyric Line Over Bluetooth');
+        assert(btSnap2.titleSinceMs > ts1, 'titleSinceMs must reset on every lyric change within the same track');
+        assert(mt._coverRefetchTimer && mt._coverRefetchTimer2, 'First BT/USB track must arm 2-stage cover refetch timers');
+        mt.stop();
+
+        // 6. Gearbox oil temp: DA12 fallback DID + BasicDataSet raw-48 fallback without overriding fresh EGS (Item 7)
+        const appSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+        const egsDids = appSpec.config && appSpec.config.dids && appSpec.config.dids.egs && appSpec.config.dids.egs.gearboxOil;
+        assert(Array.isArray(egsDids) && egsDids.some((d) => d.did === '6000') && egsDids.some((d) => d.did === 'DA12'), 'app.json must include both 6000 and DA12 EGS DIDs');
+        const gbxWatch = {};
+        const gbxHub = new SignalHub({
+            log: { info: () => {}, warn: () => {}, error: () => {} },
+            spec: appSpec,
+            settings: { get: (k) => (k === 'demo' ? 'off' : undefined) },
+            signals: {
+                watch(iface, _inst, handlers) { gbxWatch[iface] = handlers; return Promise.resolve({ shutdown() {} }); },
+            },
+        });
+        gbxHub.start();
+        const bdsCb = gbxWatch['de.bmw.infrastructure.analytics.BasicDataSet'].basicDataSet;
+        bdsCb({ valueTemperatureTransmissionOil: 118 }); // 118 - 48 = 70 C
+        assert.strictEqual(gbxHub.snapshot(Date.now()).gearboxOilC, 70, 'BasicDataSet raw 118 must decode to 70C (raw - 48)');
+        gbxHub.live.gearboxOilEgsC = 84;
+        gbxHub.live.gearboxOilEgsT = Date.now();
+        bdsCb({ valueTemperatureTransmissionOil: 120 }); // 72 C stale BasicDataSet must NOT override fresh EGS 84 C
+        assert.strictEqual(gbxHub.snapshot(Date.now()).gearboxOilC, 84, 'Fresh EGS UDS temp must take priority over BasicDataSet');
+        gbxHub.stop();
+
+        // 7. BC card shadow uniformity check (Item 6): _paintRightTrip renders cleanly with lighter uniform shadows
+        const tripCv = new Canvas(536, 520);
+        const rSh = new OverlayRenderer({ allowPanel: true, wazeStatusPath: wazeFile, nativeZoomPath: zoomFile });
+        rSh._paintRightTrip(tripCv, modelBase.telemetry, { value: '7.4', unit: 'L/100' }, modelBase.profile, unitsMod.METRIC_PRESET, modelBase.efficiency);
+        let nonZeroPx = 0;
+        for (let i = 3; i < tripCv.d.length; i += 4) if (tripCv.d[i] > 0) nonZeroPx++;
+        assert(nonZeroPx > 1000, 'BC trip card must render visible text with uniform lighter shadow');
+        rSh.close();
+
+        fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
     console.log('\nAll ' + passed + ' tests passed.');

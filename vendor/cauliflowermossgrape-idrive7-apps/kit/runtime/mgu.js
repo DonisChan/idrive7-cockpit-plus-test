@@ -25,6 +25,10 @@ const themes = require('./themes');
 const { Display } = require('./display');
 const { HmiText } = require('./hmi-text');
 const { listSheet } = require('./sheet');
+const { t: translate, getLanguage, setLanguage, setSystemLanguage, getSystemLanguage, normalizeLanguage } = require('./i18n');
+
+let RHMI_STRINGS = null;
+try { RHMI_STRINGS = JSON.parse(fs.readFileSync(path.join(__dirname, 'rhmi-strings.json'), 'utf8')); } catch (e) { RHMI_STRINGS = null; }
 
 const sdkLog = logging.getSDKLogger();
 const SPEC = JSON.parse(fs.readFileSync(path.join(__dirname, 'app-spec.json'), 'utf8'));
@@ -149,6 +153,64 @@ class Ui {
         this._focusHandlers = [];
         this.timing = { png: 0, push: 0 };    // ms spent encoding / handing images to the HMI
         this._cnText = new HmiText();
+        this._bundleOverridden = false;
+        this._refreshSettings = null;
+    }
+    applyLanguage(langChoice) {
+        const choice = (langChoice && langChoice !== 'auto') ? String(langChoice) : 'auto';
+        const resolved = setLanguage(choice);
+        const sysLang = getSystemLanguage();
+        const shouldPushBundle = choice !== 'auto' || Boolean(sysLang) || this._bundleOverridden;
+        if (choice !== 'auto') this._bundleOverridden = true;
+        const tasks = [];
+        if (shouldPushBundle && RHMI_STRINGS && this.rhmi) {
+            let bundle = null;
+            try {
+                if (typeof this.rhmi.getStringBundle === 'function') bundle = this.rhmi.getStringBundle();
+            } catch (e) { /* ignore */ }
+            if (!bundle) {
+                const screens = (SPEC && SPEC.screens) || [];
+                for (let i = 0; i < screens.length && !bundle; i++) {
+                    const c = this.rhmi.getByName(screens[i].name + '_TITLE');
+                    if (c && typeof c.getStringBundle === 'function') {
+                        try { bundle = c.getStringBundle(); } catch (e) { /* ignore */ }
+                    }
+                }
+            }
+            if (bundle && typeof bundle.setStrings === 'function') {
+                const keys = Object.keys(RHMI_STRINGS);
+                const defWord = translate('(default)');
+                const translateStatic = (val) => {
+                    const s = String(val == null ? '' : val);
+                    if (getLanguage() === 'en') return s;
+                    const out = translate(s);
+                    return out.replace(/ \(default\)/g, ' ' + defWord);
+                };
+                let chain = Promise.resolve();
+                for (let i = 0; i < keys.length; i += 64) {
+                    const chunk = {};
+                    const end = Math.min(keys.length, i + 64);
+                    for (let j = i; j < end; j++) {
+                        const k = keys[j];
+                        chunk[k] = translateStatic(RHMI_STRINGS[k]);
+                    }
+                    chain = chain.then(() => this._try('setStrings', bundle.setStrings(chunk)));
+                }
+                tasks.push(chain.then(() => {
+                    const screens = (SPEC && SPEC.screens) || [];
+                    return Promise.all(screens.filter((s) => s.kind !== 'canvas').map((s) => {
+                        const st = this.rhmi.getByName(s.name);
+                        return (st && typeof st.updateResources === 'function')
+                            ? this._try('updateResources ' + s.name, st.updateResources())
+                            : Promise.resolve();
+                    }));
+                }));
+            }
+        }
+        if (typeof this._refreshSettings === 'function') {
+            tasks.push(Promise.resolve().then(() => this._refreshSettings()).catch(() => {}));
+        }
+        return Promise.all(tasks).then(() => resolved);
     }
     comp(name) {
         const c = this.rhmi && this.rhmi.getByName(name);
@@ -461,6 +523,7 @@ function wireSettings(ctx) {
     });
     // Settings: drawn over the page by the renderer (sheet.js) where the kit runs the screen,
     // else the HMI's settings screen. The HMI's screen shows the values chosen in either.
+    ui._refreshSettings = refresh;
     settings.onChange(() => { if (!ctx.display.sheet) refresh(); });
     if (ui.comp('BTN_SETTINGS')) {
         ui.onClick('BTN_SETTINGS', () => {
@@ -480,6 +543,34 @@ function wireSettings(ctx) {
 // bundle, without the app's SID_CN_DYNAMIC slots, so non-ASCII text can't go through StringIds there.
 function widgetText(s) {
     return String(s).replace(/°/g, '').replace(/[^\x20-\x7e]/g, '');
+}
+
+function detectSystemLanguage(app, rhmi) {
+    const probes = [];
+    try { if (app && typeof app.getLanguage === 'function') probes.push(app.getLanguage()); } catch (e) {}
+    try { if (app && typeof app.getSystemLanguage === 'function') probes.push(app.getSystemLanguage()); } catch (e) {}
+    if (app) {
+        probes.push(app.language, app.currentLanguage, app.hmiLanguage);
+        if (app.config) probes.push(app.config.language, app.config.hmiLanguage);
+    }
+    try { if (rhmi && typeof rhmi.getLanguage === 'function') probes.push(rhmi.getLanguage()); } catch (e) {}
+    if (rhmi) {
+        probes.push(rhmi.language, rhmi.currentLanguage);
+        let bundle = null;
+        try { if (typeof rhmi.getStringBundle === 'function') bundle = rhmi.getStringBundle(); } catch (e) {}
+        if (bundle) {
+            try { if (typeof bundle.getLanguage === 'function') probes.push(bundle.getLanguage()); } catch (e) {}
+            probes.push(bundle.language, bundle.currentLanguage);
+            try { if (typeof bundle.getString === 'function') probes.push(bundle.getString('SID_APP_LANG_DETECT')); } catch (e) {}
+            if (bundle.strings && bundle.strings.SID_APP_LANG_DETECT) probes.push(bundle.strings.SID_APP_LANG_DETECT);
+        }
+    }
+    probes.push(process.env.HMI_LANGUAGE, process.env.BMW_LANGUAGE, process.env.LC_ALL, process.env.LANG);
+    for (let i = 0; i < probes.length; i++) {
+        const norm = normalizeLanguage(probes[i]);
+        if (norm) return norm;
+    }
+    return null;
 }
 
 /* ---------------- run ---------------- */
@@ -514,6 +605,26 @@ async function runInner(impl) {
     }
     await app.start();
     active();
+    const detectedLang = detectSystemLanguage(app, app.rhmiApplication);
+    if (detectedLang) {
+        setSystemLanguage(detectedLang);
+        log.info('detected system language: ' + detectedLang);
+    }
+    const sysLangHandlers = [];
+    const onSysLang = (raw) => {
+        const norm = normalizeLanguage(raw);
+        if (!norm || norm === getSystemLanguage()) return;
+        setSystemLanguage(norm);
+        log.info('system language changed: ' + norm);
+        sysLangHandlers.forEach((fn) => { try { fn(norm); } catch (e) { log.warn('sysLang: ' + e); } });
+    };
+    if (app && typeof app.on === 'function') {
+        app.on('languageChanged', onSysLang);
+        app.on('languageChange', onSysLang);
+    }
+    if (app.rhmiApplication && typeof app.rhmiApplication.on === 'function') {
+        app.rhmiApplication.on('languageChanged', onSysLang);
+    }
     const settings = new Settings(SPEC.settings);
     let background = null;
     if (impl && impl.background) {
@@ -538,6 +649,7 @@ async function runInner(impl) {
         app, ui, settings, log, spec: SPEC, dataDir: DATA_DIR, display, widget, background,
         signals: require('./signals'),
         theme: () => themes.theme(settings.get('theme')),
+        onSystemLanguageChange(fn) { if (typeof fn === 'function') sysLangHandlers.push(fn); },
         /**
          * controller.grab(true): the iDrive controller's knob, press and tilt go to this app only
          * (the HMI stops moving its focus or opening its menus); BACK, MENU and the touchscreen

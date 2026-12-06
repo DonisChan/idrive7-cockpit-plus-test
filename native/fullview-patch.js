@@ -19,7 +19,7 @@ const UPSTREAM_PINS = {
   mguStoreRepo: 'robertnisipeanu/mgu-store',
   mguStoreCommit: '37702a880f1ed5fd346f4c944127fb276920be9c',
   clusterRenderVersion: '2.9.9',
-  wazeOnClusterVersion: '2.9.5',
+  wazeOnClusterVersion: '2.9.6',
   robertnWazeAppVersion: '0.6.17',
   mguRenderVersion: '0.6.26'
 };
@@ -574,11 +574,87 @@ function patchHostVideoMask(crDir) {
   }
 }
 
+function patchCarplayPhysicalSize(wocDir) {
+  const cpPath = path.join(wocDir, 'patch', 'carplay_patch.js');
+  if (!fs.existsSync(cpPath)) return;
+  let cp = fs.readFileSync(cpPath, 'utf8');
+  if (cp.indexOf('COCKPIT_PROPORTIONAL_MM') === -1) {
+    cp = replaceExactOrThrow(
+      cp,
+      '    var g = { w: w, h: h, mmw: RES_DEFAULT.mmw, mmh: RES_DEFAULT.mmh, safew: x1 - x0, safeh: y1 - y0, safex: x0, safey: y0 };',
+      [
+        '    /* COCKPIT_PROPORTIONAL_MM: keep ~200 PPI at 1632x720 (207x92mm) so iOS stays on @2x instead of @3x */',
+        '    var mmw = Math.round(RES_DEFAULT.mmw * w / dw);',
+        '    var mmh = Math.round(RES_DEFAULT.mmh * h / dh);',
+        '    var g = { w: w, h: h, mmw: mmw, mmh: mmh, safew: x1 - x0, safeh: y1 - y0, safex: x0, safey: y0 };'
+      ].join('\n'),
+      'patch/carplay_patch.js resFor'
+    );
+    cp = replaceExactOrThrow(
+      cp,
+      '    var ours = g.mmw === RES_DEFAULT.mmw && g.mmh === RES_DEFAULT.mmh;',
+      [
+        '    var scaledMmw = Math.round(RES_DEFAULT.mmw * g.w / RES_DEFAULT.w);',
+        '    var scaledMmh = Math.round(RES_DEFAULT.mmh * g.h / RES_DEFAULT.h);',
+        '    var ours = (g.mmw === RES_DEFAULT.mmw && g.mmh === RES_DEFAULT.mmh) ||',
+        '        (g.mmw === scaledMmw && g.mmh === scaledMmh);'
+      ].join('\n'),
+      'patch/carplay_patch.js resState'
+    );
+    fs.writeFileSync(cpPath, cp, 'utf8');
+  }
+}
+
 function patchNativeMapZoom(wocDir) {
+  const mfhPath = path.join(wocDir, 'src', 'map_feed.h');
+  if (fs.existsSync(mfhPath)) {
+    let mfh = fs.readFileSync(mfhPath, 'utf8');
+    if (mfh.indexOf('COCKPIT_NATIVE_MAP_ZOOM') === -1) {
+      mfh = replaceExactOrThrow(
+        mfh,
+        '    int64_t await_until_ms_ = -1;\n};',
+        [
+          '    int64_t await_until_ms_ = -1;',
+          '    /* COCKPIT_NATIVE_MAP_ZOOM */',
+          '    uint32_t native_zoom_pct_ = 140;',
+          '    int64_t last_zoom_check_ms_ = 0;',
+          '};'
+        ].join('\n'),
+        'waze-on-cluster/src/map_feed.h'
+      );
+      fs.writeFileSync(mfhPath, mfh, 'utf8');
+    }
+  }
   const mfPath = path.join(wocDir, 'src', 'map_feed.cpp');
   if (!fs.existsSync(mfPath)) return;
   let mf = fs.readFileSync(mfPath, 'utf8');
   if (mf.indexOf('COCKPIT_NATIVE_MAP_ZOOM') === -1) {
+    mf = replaceExactOrThrow(
+      mf,
+      'const char *const kNotTaken = "the cluster renderer does not take it";\n\n}  // namespace',
+      [
+        'const char *const kNotTaken = "the cluster renderer does not take it";',
+        '',
+        'uint32_t read_cockpit_native_zoom_pct()',
+        '{',
+        '    static const char *const kPaths[] = {"/dev/shm/cockpit-native-zoom", "/tmp/cockpit-native-zoom"};',
+        '    for (size_t i = 0; i < 2; i++) {',
+        '        FILE *fp = std::fopen(kPaths[i], "r");',
+        '        if (!fp)',
+        '            continue;',
+        '        unsigned val = 0;',
+        '        const int ok = std::fscanf(fp, "%u", &val);',
+        '        std::fclose(fp);',
+        '        if (ok == 1 && val >= 100 && val <= 150)',
+        '            return (uint32_t)val;',
+        '    }',
+        '    return 140;',
+        '}',
+        '',
+        '}  // namespace'
+      ].join('\n'),
+      'waze-on-cluster/src/map_feed.cpp helper'
+    );
     mf = replaceExactOrThrow(
       mf,
       [
@@ -591,8 +667,10 @@ function patchNativeMapZoom(wocDir) {
         '        shape_.black = cfg_.hud_black_background;',
         '    /* COCKPIT_NATIVE_MAP_ZOOM */',
         '    } else if (cfg_.target == "map" && !cfg_.rect.set() && cfg_.video.w > sw && cfg_.video.h > sh && sw >= 64 && sh >= 32) {',
-        '        const uint32_t cw = std::min(cfg_.video.w, std::max(sw, (cfg_.video.w * 7u / 10u) & ~3u));',
-        '        const uint32_t ch = std::min(cfg_.video.h, std::max(sh, (uint32_t)(((uint64_t)cw * sh) / sw) & ~1u));',
+        '        native_zoom_pct_ = read_cockpit_native_zoom_pct();',
+        '        const uint32_t raw_cw = (uint32_t)(((uint64_t)cfg_.video.w * 100u + native_zoom_pct_ / 2u) / native_zoom_pct_);',
+        '        const uint32_t cw = std::min(cfg_.video.w, std::max(sw, raw_cw & ~3u));',
+        '        const uint32_t ch = std::min(cfg_.video.h, std::max(sh, (uint32_t)(((uint64_t)cw * sh + sw / 2u) / sw) & ~1u));',
         '        const uint32_t cx = ((cfg_.video.w - cw) / 2u) & ~1u;',
         '        const uint32_t cy = ((cfg_.video.h - ch) / 2u) & ~1u;',
         '        q.x += (q.w - sw) / 2;',
@@ -617,6 +695,23 @@ function patchNativeMapZoom(wocDir) {
         '    }'
       ].join('\n'),
       'waze-on-cluster/src/map_feed.cpp'
+    );
+    mf = replaceExactOrThrow(
+      mf,
+      '    follow_seen(now_ms);\n    follow_await(now_ms);',
+      [
+        '    follow_seen(now_ms);',
+        '    follow_await(now_ms);',
+        '    if (cfg_.target == "map" && !hosted() && layer_ && client_.connected() && now_ms - last_zoom_check_ms_ >= 500) {',
+        '        last_zoom_check_ms_ = now_ms;',
+        '        const uint32_t zpct = read_cockpit_native_zoom_pct();',
+        '        if (zpct != native_zoom_pct_) {',
+        '            log_info("render: native map zoom %u%% -> %u%%", native_zoom_pct_, zpct);',
+        '            remake_layer();',
+        '        }',
+        '    }'
+      ].join('\n'),
+      'waze-on-cluster/src/map_feed.cpp poll'
     );
     fs.writeFileSync(mfPath, mf, 'utf8');
   }
@@ -647,8 +742,10 @@ function patchIdriveApps(rootDir) {
   wocConf = setIniLine(wocConf, 'stall_ms', '60000');
   fs.writeFileSync(wocConfPath, wocConf, 'utf8');
 
-  // 3b. Scale/crop unhosted 1632x720 frame to crisp ~1.33x centered zoom in native 1088x480 mode
+  // 3b. Scale/crop unhosted 1632x720 frame with live 1.0x..1.5x centered zoom in native 1088x480 mode
   patchNativeMapZoom(wocDir);
+  // 3c. Scale CarPlay physical mm proportionally with --res so 1632x720 stays at ~200 PPI (@2x, never @3x)
+  patchCarplayPhysicalSize(wocDir);
 
   // 4. Patch patchd.js so --panel high defaults to 1632x720 when waze-on-cluster.conf sets tex_size = 1632x720
   // (Leaving mock unit tests without that conf expecting 1088x480 passing 100%)
@@ -670,6 +767,19 @@ function patchIdriveApps(rootDir) {
         '    } catch (e) {}',
         '    return [];',
         '}',
+        'function cockpitMigrateKeepArgs(rawArgs) {',
+        '    var out = rawArgs.map(function (a) { return a === \'690x490+380+110\' ? \'840x570+396+40\' : a; });',
+        '    var fv = cockpitFullviewResArgs();',
+        '    if (!fv.length) return out;',
+        '    var pi = out.indexOf(\'--panel\');',
+        '    if (pi !== -1 && out[pi + 1] !== \'high\') return out;',
+        '    var ri = out.indexOf(\'--res\');',
+        '    if (ri === -1) { out.push(\'--res\', \'1632x720\'); }',
+        '    else if (out[ri + 1] === \'1088x480\') { out[ri + 1] = \'1632x720\'; }',
+        '    var si = out.indexOf(\'--safe\');',
+        '    if (si === -1) { out.push(\'--safe\', \'840x570+396+40\'); }',
+        '    return out;',
+        '}',
         '/* COCKPIT_FULLVIEW_RES */',
         'function planArgs(panel, mode, unproven) {'
       ].join('\n'),
@@ -685,7 +795,7 @@ function patchIdriveApps(rootDir) {
       patchd = replaceExactOrThrow(
         patchd,
         'var keep = rec && rec.enabled === true && Array.isArray(rec.args) && rec.args.length ? rec.args : null;',
-        "var keep = rec && rec.enabled === true && Array.isArray(rec.args) && rec.args.length ? rec.args.map(function (a) { return a === '690x490+380+110' ? '840x570+396+40' : a; }) : null;",
+        'var keep = rec && rec.enabled === true && Array.isArray(rec.args) && rec.args.length ? cockpitMigrateKeepArgs(rec.args) : null;',
         'patch/patchd.js keep migration'
       );
     }
