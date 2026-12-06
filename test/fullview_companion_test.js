@@ -386,7 +386,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   const mfhOut = fs.readFileSync(path.join(wocDir, 'src', 'map_feed.h'), 'utf8');
   assert.ok(mfhOut.includes('native_zoom_pct_') && mfhOut.includes('last_zoom_check_ms_'));
   const cpOut = fs.readFileSync(path.join(wocDir, 'patch', 'carplay_patch.js'), 'utf8');
-  assert.ok(cpOut.includes('COCKPIT_PROPORTIONAL_MM') && cpOut.includes('Math.round(RES_DEFAULT.mmw * w / dw)') && cpOut.includes('scaledMmw'));
+  assert.ok(cpOut.includes('COCKPIT_PROPORTIONAL_MM') && cpOut.includes('w === 1632 && h === 720') && cpOut.includes('207') && cpOut.includes('92'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.h'), 'utf8').includes('mask_effects()'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.cpp'), 'utf8').includes('Compositor::mask_effects()'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.cpp'), 'utf8').includes('h.edge.any()'));

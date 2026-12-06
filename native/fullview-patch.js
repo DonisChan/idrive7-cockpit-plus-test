@@ -584,8 +584,8 @@ function patchCarplayPhysicalSize(wocDir) {
       '    var g = { w: w, h: h, mmw: RES_DEFAULT.mmw, mmh: RES_DEFAULT.mmh, safew: x1 - x0, safeh: y1 - y0, safex: x0, safey: y0 };',
       [
         '    /* COCKPIT_PROPORTIONAL_MM: keep ~200 PPI at 1632x720 (207x92mm) so iOS stays on @2x instead of @3x */',
-        '    var mmw = Math.round(RES_DEFAULT.mmw * w / dw);',
-        '    var mmh = Math.round(RES_DEFAULT.mmh * h / dh);',
+        '    var mmw = (w === 1632 && h === 720) ? 207 : RES_DEFAULT.mmw;',
+        '    var mmh = (w === 1632 && h === 720) ? 92 : RES_DEFAULT.mmh;',
         '    var g = { w: w, h: h, mmw: mmw, mmh: mmh, safew: x1 - x0, safeh: y1 - y0, safex: x0, safey: y0 };'
       ].join('\n'),
       'patch/carplay_patch.js resFor'
@@ -594,10 +594,8 @@ function patchCarplayPhysicalSize(wocDir) {
       cp,
       '    var ours = g.mmw === RES_DEFAULT.mmw && g.mmh === RES_DEFAULT.mmh;',
       [
-        '    var scaledMmw = Math.round(RES_DEFAULT.mmw * g.w / RES_DEFAULT.w);',
-        '    var scaledMmh = Math.round(RES_DEFAULT.mmh * g.h / RES_DEFAULT.h);',
         '    var ours = (g.mmw === RES_DEFAULT.mmw && g.mmh === RES_DEFAULT.mmh) ||',
-        '        (g.mmw === scaledMmw && g.mmh === scaledMmh);'
+        '        (g.w === 1632 && g.h === 720 && g.mmw === 207 && g.mmh === 92);'
       ].join('\n'),
       'patch/carplay_patch.js resState'
     );
