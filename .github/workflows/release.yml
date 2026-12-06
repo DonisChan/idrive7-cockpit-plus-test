@@ -75,6 +75,7 @@ jobs:
           rm -rf /tmp/up && mkdir -p /tmp/up
           git clone -q https://github.com/robertnisipeanu/idrive-apps.git /tmp/up/idrive-apps
           git -C /tmp/up/idrive-apps checkout -q -B main "${{ steps.meta.outputs.idrive_sha }}"
+          git -C /tmp/up/idrive-apps tag --no-merged HEAD | xargs -r git -C /tmp/up/idrive-apps tag -d
 
           git clone -q https://github.com/robertnisipeanu/mgu-store.git /tmp/up/mgu-store
           git -C /tmp/up/mgu-store checkout -q -B main "${{ steps.meta.outputs.mgu_store_sha }}"
