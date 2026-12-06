@@ -1,7 +1,7 @@
 {
   "id": "cockpit-fullview",
   "kind": "tool",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "title": "Cockpit+ FullView Companion",
   "description": "Configures waze-on-cluster for pure 1632x720 FullView CarPlay/AMAP/Baidu map projection alongside Cockpit+ and bridges CarPlay navigation telemetry over /dev/shm",
   "author": "Hyperionism",

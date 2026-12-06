@@ -200,6 +200,12 @@ function sanitizePayload(rawObj, via, peer) {
     if (Array.isArray(rawObj.lanes) && rawObj.lanes.length > 0 && rawObj.lanes.length <= 12) {
       out.lanes = rawObj.lanes;
     }
+    if (typeof rawObj.iconPng === 'string' && rawObj.iconPng.length >= 24 && rawObj.iconPng.length <= 6000) {
+      out.iconPng = rawObj.iconPng;
+    }
+    if (typeof rawObj.iconHash === 'string' && rawObj.iconHash.length > 0) {
+      out.iconHash = rawObj.iconHash.slice(0, 32);
+    }
   }
   return out;
 }
@@ -215,7 +221,8 @@ function runDaemon() {
     if (!clean) return;
     var sig = JSON.stringify([
       clean.active, clean.kind, clean.dir, clean.road, clean.exit,
-      clean.turnMeters, clean.remainMeters, clean.remainSec, clean.etaHour, clean.etaMin
+      clean.turnMeters, clean.remainMeters, clean.remainSec, clean.etaHour, clean.etaMin,
+      clean.iconHash || ''
     ]);
     var now = Date.now();
     if (sig === lastSig && now - lastWriteMs < 800) return;

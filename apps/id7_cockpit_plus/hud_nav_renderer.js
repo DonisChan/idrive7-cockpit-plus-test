@@ -854,7 +854,7 @@ function hudNavKey(m) {
     const T = m.then
         ? [m.then.kind, m.then.dir, m.then.geom, m.then.exit, m.then.exitAngle, m.then.side, m.then.flag, m.then.stop, gapText(m.then.gap, m.unit, m.uk)].join('/')
         : '';
-    return [m.kind, m.dir, m.geom, m.exit, m.exitAngle, m.side, m.flag, m.stop, m.dist, m.unit, m.exitBadge, shieldsKey(m), m.road, L, T].join('|');
+    return [m.kind, m.dir, m.geom, m.exit, m.exitAngle, m.side, m.flag, m.stop, m.dist, m.unit, m.exitBadge, shieldsKey(m), m.road, L, T, m.iconHash || ''].join('|');
 }
 
 module.exports = {

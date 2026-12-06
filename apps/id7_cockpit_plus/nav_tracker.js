@@ -984,10 +984,19 @@ class NavTracker {
         const brActive = (this.bridgeState && this.bridgeState.active === true && !this.phonesMismatch()) ? this.bridgeState : null;
         let usedBridge = false;
 
-        if (!show && brActive && !(routeActive && this.guideSource() === 'BMW')) {
+        // When CarPlay phone bridge is actively navigating (and BMW native nav is not actively guiding),
+        // give the phone bridge unconditional priority so sporadic OEM BMW cruise/intersection hints
+        // can NEVER alternate or flicker over the CarPlay turn card.
+        const bmwNativeGuiding = Boolean(
+            (this.route.state === 'ACTIVE' || this.route.state === 2) &&
+            this.guideSource() === 'BMW' &&
+            !this.route.carplay
+        );
+        if (brActive && !bmwNativeGuiding) {
             routeActive = true;
             usedBridge = true;
-            const hasTurnData = Boolean(brActive.road || brActive.dir || typeof brActive.turnMeters === 'number');
+            show = null;
+            const hasTurnData = Boolean(brActive.road || brActive.dir || brActive.iconPng || typeof brActive.turnMeters === 'number');
             if (hasTurnData) {
                 const dFmt = formatBridgeDist(brActive.turnMeters);
                 let thenObj = null;
@@ -1025,6 +1034,8 @@ class NavTracker {
                     dtd: typeof brActive.remainMeters === 'number' ? brActive.remainMeters : null,
                     then: thenObj,
                     lanes: brLanes,
+                    iconPng: typeof brActive.iconPng === 'string' ? brActive.iconPng : '',
+                    iconHash: typeof brActive.iconHash === 'string' ? brActive.iconHash : '',
                     src: 'bridge',
                 };
             }

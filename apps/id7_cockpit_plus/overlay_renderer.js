@@ -39,7 +39,7 @@ const {
 } = require('./hud_nav_renderer');
 const { drawArrow } = require('./redline_hud_nav');
 const { metres } = require('./redline_nav');
-const { buildStockBackdrop } = require('./image_decode');
+const { buildStockBackdrop, decodeImage } = require('./image_decode');
 const { COVER_SIDE, paginateTitle, resolveRightWidgetPage } = require('./media_tracker');
 const { computeIceBatteryCharge } = require('./signals');
 const { LayoutStore, resolveWidgetRect } = require('./layout_config');
@@ -3302,7 +3302,62 @@ class OverlayRenderer {
         const arrowCx = boxX + padX + Math.round(arrowSlotW * 0.44);
         const arrowCy = Math.round(cv.h / 2);
         const arrowScale = Math.min(1.15, Math.max(0.58, (cv.h - Math.round(12 * hFit)) / 92));
-        drawArrow(cv, guide, arrowCx, arrowCy, arrowScale, [244, 248, 255, 255], [108, 126, 150, 225]);
+        let drewBridgeIcon = false;
+        if (guide.iconPng && typeof guide.iconPng === 'string' && guide.iconPng.length >= 24) {
+            try {
+                const iconKey = guide.iconHash || guide.iconPng.slice(0, 32);
+                if (!this._turnIconCache || this._turnIconCache.key !== iconKey) {
+                    const dec = decodeImage(Buffer.from(guide.iconPng, 'base64'));
+                    this._turnIconCache = { key: iconKey, img: dec || null };
+                }
+                const img = this._turnIconCache && this._turnIconCache.img;
+                if (img && img.w > 0 && img.h > 0 && img.rgba) {
+                    const targetSz = clamp(Math.round(Math.min(arrowSlotW - 2, cv.h - Math.round(18 * hFit))), 24, 60);
+                    const dstX0 = Math.round(arrowCx - targetSz / 2);
+                    const dstY0 = Math.round(arrowCy - targetSz / 2);
+                    const sw = img.w, sh = img.h, sbuf = img.rgba;
+                    const dbuf = cv.d, cw = cv.w, ch = cv.h;
+                    for (let dy = 0; dy < targetSz; dy++) {
+                        const py = dstY0 + dy;
+                        if (py < 0 || py >= ch) continue;
+                        const sy = ((dy + 0.5) * sh) / targetSz - 0.5;
+                        const y0 = clamp(Math.floor(sy), 0, sh - 1);
+                        const y1 = Math.min(sh - 1, y0 + 1);
+                        const fy = clamp(sy - y0, 0, 1);
+                        for (let dx = 0; dx < targetSz; dx++) {
+                            const px = dstX0 + dx;
+                            if (px < 0 || px >= cw) continue;
+                            const sx = ((dx + 0.5) * sw) / targetSz - 0.5;
+                            const x0 = clamp(Math.floor(sx), 0, sw - 1);
+                            const x1 = Math.min(sw - 1, x0 + 1);
+                            const fx = clamp(sx - x0, 0, 1);
+                            const o00 = (y0 * sw + x0) * 4, o10 = (y0 * sw + x1) * 4;
+                            const o01 = (y1 * sw + x0) * 4, o11 = (y1 * sw + x1) * 4;
+                            const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy);
+                            const w01 = (1 - fx) * fy, w11 = fx * fy;
+                            const sa = (sbuf[o00 + 3] * w00 + sbuf[o10 + 3] * w10 + sbuf[o01 + 3] * w01 + sbuf[o11 + 3] * w11) / 255;
+                            if (sa <= 0.01) continue;
+                            const sr = sbuf[o00] * w00 + sbuf[o10] * w10 + sbuf[o01] * w01 + sbuf[o11] * w11;
+                            const sg = sbuf[o00 + 1] * w00 + sbuf[o10 + 1] * w10 + sbuf[o01 + 1] * w01 + sbuf[o11 + 1] * w11;
+                            const sb = sbuf[o00 + 2] * w00 + sbuf[o10 + 2] * w10 + sbuf[o01 + 2] * w01 + sbuf[o11 + 2] * w11;
+                            const di = (py * cw + px) * 4;
+                            const da = dbuf[di + 3] / 255;
+                            const outA = sa + da * (1 - sa);
+                            if (outA > 0.002) {
+                                dbuf[di] = Math.round((sr * sa + dbuf[di] * da * (1 - sa)) / outA);
+                                dbuf[di + 1] = Math.round((sg * sa + dbuf[di + 1] * da * (1 - sa)) / outA);
+                                dbuf[di + 2] = Math.round((sb * sa + dbuf[di + 2] * da * (1 - sa)) / outA);
+                                dbuf[di + 3] = Math.min(255, Math.round(outA * 255));
+                            }
+                        }
+                    }
+                    drewBridgeIcon = true;
+                }
+            } catch (e) { drewBridgeIcon = false; }
+        }
+        if (!drewBridgeIcon) {
+            drawArrow(cv, guide, arrowCx, arrowCy, arrowScale, [244, 248, 255, 255], [108, 126, 150, 225]);
+        }
 
         const rxBase = boxX + padX + arrowSlotW + innerGap;
         const rightEdge = boxX + boxW - padX;

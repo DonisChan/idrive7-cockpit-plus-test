@@ -162,7 +162,7 @@ function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
   assert.strictEqual(appJson.requires['cluster-render'], '2.9.12');
   assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.5');
-  assert.strictEqual(appJson.requires['cockpit-fullview'], '1.2.0');
+  assert.strictEqual(appJson.requires['cockpit-fullview'], '1.2.1');
 
   const dryRes = childProcess.execFileSync(
     process.execPath,
@@ -719,21 +719,29 @@ function testCarPlayShmBridgeEndToEnd() {
     remainSec: 1500,
     etaHour: 9,
     etaMin: 35,
+    iconHash: 'abc12345',
+    iconPng: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
     then: { kind: 'turn', dir: 'RIGHT', meters: 90 }
   }, 'udp', '172.16.222.105');
   clean.rxWallMs = nowWall;
   fs.writeFileSync(shmFile, JSON.stringify(clean) + '\n', 'utf8');
 
   const tracker = new NavTracker({ bridgeShmPath: shmFile });
+  // Simulate sporadic OEM cruise/dart hint while CarPlay bridge is active -> bridge MUST win unconditionally!
+  tracker.feedField('carplay', 'projectedGuidanceActive', true, 900);
+  tracker.feedField('guidance', 'conclusiveDart', { maneuver: 'STRAIGHT_ON', distance: { distance: '80', unit: 'METER' }, streetName: '巡航干扰路口' }, 950);
   const snap = tracker.snapshot(nowWall, 1000);
   assert.strictEqual(snap.routeActive, true);
   assert.strictEqual(snap.guide, 'CAR_PLAY');
-  assert.ok(snap.show && snap.show.dir === 'LEFT' && snap.show.road === '科技北三路');
+  assert.ok(snap.show && snap.show.dir === 'LEFT' && snap.show.road === '科技北三路' && snap.show.src === 'bridge');
+  assert.strictEqual(snap.show.iconHash, 'abc12345');
+  assert.ok(snap.show.iconPng && snap.show.iconPng.startsWith('iVBORw0'));
   assert.strictEqual(snap.turnDistMeters, 180);
   assert.ok(snap.eta && snap.eta.text === '09:35' && snap.eta.remainSec === 1500 && snap.eta.remainMeters === 23800);
   assert.ok(snap.summary.includes('CAR_PLAY(bridge:udp)'));
 
   // Inactive payload clears bridge guidance cleanly
+  tracker.feedField('carplay', 'projectedGuidanceActive', false, 1550);
   fs.writeFileSync(shmFile, JSON.stringify({ v: 2, active: false, rxWallMs: nowWall + 500 }) + '\n', 'utf8');
   const snapOff = tracker.snapshot(nowWall + 600, 1600);
   assert.strictEqual(snapOff.routeActive, false);
