@@ -336,7 +336,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   );
   fs.writeFileSync(
     path.join(wocDir, 'src', 'map_feed.h'),
-    'class MapFeed {\n    int64_t await_until_ms_ = -1;\n};\n',
+    'class MapFeed {\n    const char *unpacked_why_ = nullptr;   /* why always_packed did not apply, as last logged */\n};\n',
     'utf8'
   );
   fs.writeFileSync(
@@ -351,8 +351,9 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
       '        shape_.black = cfg_.hud_black_background;',
       '    }',
       'void MapFeed::poll(int64_t now_ms) {',
-      '    follow_seen(now_ms);',
-      '    follow_await(now_ms);',
+      '    send_pending(now_ms);',
+      '    if (connected_ && !client_.connected()) {',
+      '    }',
       '}'
     ].join('\n'),
     'utf8'

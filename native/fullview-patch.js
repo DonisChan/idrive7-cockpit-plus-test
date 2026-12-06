@@ -612,9 +612,9 @@ function patchNativeMapZoom(wocDir) {
     if (mfh.indexOf('COCKPIT_NATIVE_MAP_ZOOM') === -1) {
       mfh = replaceExactOrThrow(
         mfh,
-        '    int64_t await_until_ms_ = -1;\n};',
+        '    const char *unpacked_why_ = nullptr;   /* why always_packed did not apply, as last logged */\n};',
         [
-          '    int64_t await_until_ms_ = -1;',
+          '    const char *unpacked_why_ = nullptr;   /* why always_packed did not apply, as last logged */',
           '    /* COCKPIT_NATIVE_MAP_ZOOM */',
           '    uint32_t native_zoom_pct_ = 140;',
           '    int64_t last_zoom_check_ms_ = 0;',
@@ -698,10 +698,8 @@ function patchNativeMapZoom(wocDir) {
     );
     mf = replaceExactOrThrow(
       mf,
-      '    follow_seen(now_ms);\n    follow_await(now_ms);',
+      '    send_pending(now_ms);\n    if (connected_ && !client_.connected()) {',
       [
-        '    follow_seen(now_ms);',
-        '    follow_await(now_ms);',
         '    if (cfg_.target == "map" && !hosted() && layer_ && client_.connected() && now_ms - last_zoom_check_ms_ >= 500) {',
         '        last_zoom_check_ms_ = now_ms;',
         '        const uint32_t zpct = read_cockpit_native_zoom_pct();',
@@ -709,7 +707,9 @@ function patchNativeMapZoom(wocDir) {
         '            log_info("render: native map zoom %u%% -> %u%%", native_zoom_pct_, zpct);',
         '            remake_layer();',
         '        }',
-        '    }'
+        '    }',
+        '    send_pending(now_ms);',
+        '    if (connected_ && !client_.connected()) {'
       ].join('\n'),
       'waze-on-cluster/src/map_feed.cpp poll'
     );
