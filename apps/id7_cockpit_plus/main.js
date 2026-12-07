@@ -311,6 +311,7 @@ function createBackgroundRuntime(bg) {
             if (hub.mediaTracker && typeof renderer.renderMediaFast === 'function') {
                 const snap = hub.mediaTracker.snapshot(now, Boolean(settings.get('demoMode')));
                 const handled = renderer.renderMediaFast(snap, settings.values, now);
+                syncMediaMarqueeTimer(Boolean(renderer.mediaMarqueeActive));
                 if (!handled && renderer._lastMediaCtx && renderer._lastMediaCtx.panelAllowed &&
                     renderer._lastMediaCtx.page === 'media') {
                     return;

@@ -1039,7 +1039,9 @@ function inBox(x, y, box) {
                 const spec = sigs[iname];
                 const wantInst = spec._instances || '1';
                 const availInsts = instMap[iname] || {};
-                assert(wantInst in availInsts, iname + ' instance "' + wantInst + '" missing in G30 catalog: ' + JSON.stringify(availInsts));
+                if (wantInst !== '*') {
+                    assert(wantInst in availInsts, iname + ' instance "' + wantInst + '" missing in G30 catalog: ' + JSON.stringify(availInsts));
+                }
                 const catFields = inf.fields || {};
                 const catMethods = inf.methods || {};
                 const catEvents = inf.events || {};
@@ -4374,6 +4376,149 @@ function inBox(x, y, box) {
         assert.strictEqual(mt6._decodeSeq, seqBefore, 'Rejected orphan/garbage packets must not bump _decodeSeq');
         assert.strictEqual(mt6.cover.id, coverIdBefore, 'Existing cover must remain intact after orphan/garbage packets');
         mt6.stop();
+    });
+
+    /* 37. v0.9.25 Bluetooth & USB Multi-Instance MediaPlayer Regressions */
+    await test('v0.9.25 BT/USB multi-instance MediaPlayer: discovery, live lyrics, pause freeze, silence fallback, COVER_FILE & same-artist cover refresh', async () => {
+        const { discoverMediaPlayerInstances, sourceLabelForInstance } = require(path.join(APP_DIR, 'media_tracker'));
+        const appSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+        const mpSig = appSpec.signals['de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer'];
+        assert.strictEqual(mpSig._instances, '*', 'app.json MediaPlayer must declare wildcard _instances for BT/USB/CarPlay/AA');
+
+        // 1. Instance discovery filters out overlay/chime and prioritizes CarPlay, BT, USB, AA
+        const mockSigApi = {
+            loadConfig: () => ({
+                instances: {
+                    OapGenericOverlay: 42,
+                    UsbFrontA: 2,
+                    ExternalDeviceBtA: 4,
+                    ExternalDeviceBtB: 5,
+                    CarPlayMedia: 10,
+                    AndroidAutoProjected: 41,
+                    UsbFrontB: 3,
+                },
+            }),
+        };
+        const discovered = discoverMediaPlayerInstances(mockSigApi);
+        assert(discovered.indexOf('OapGenericOverlay') < 0, 'Overlay sink must be excluded from MediaPlayer discovery');
+        assert(discovered.indexOf('CarPlayMedia') === 0, 'CarPlayMedia should rank first');
+        assert(discovered.indexOf('ExternalDeviceBtA') >= 0 && discovered.indexOf('UsbFrontA') >= 0, 'BT and USB instances must be discovered');
+        assert.strictEqual(sourceLabelForInstance('ExternalDeviceBtA'), 'Bluetooth');
+        assert.strictEqual(sourceLabelForInstance('UsbFrontA'), 'USB');
+
+        const watchedInsts = [];
+        let shutCount = 0;
+        const mtDisc = new MediaTracker();
+        mtDisc.start({
+            signals: {
+                loadConfig: mockSigApi.loadConfig,
+                watch: (iface, inst) => {
+                    if (iface === 'de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer') watchedInsts.push(inst);
+                    return Promise.resolve({ shutdown: () => { shutCount++; } });
+                },
+            },
+        }, { info: () => {}, warn: () => {}, error: () => {} }, { skipStalk: true });
+        await new Promise((res) => setTimeout(res, 15));
+        assert.strictEqual(watchedInsts.length, 6, 'start() must subscribe to all 6 discovered MediaPlayer instances');
+        mtDisc.stop();
+        assert(shutCount >= 7, 'stop() must shut down HmiMediaState + all MediaPlayer subscriptions');
+
+        // 2. Bluetooth (ExternalDeviceBtA) live lyrics override stale HmiMediaState line 1 + fire onMediaChange
+        const changes = [];
+        const mtBt = new MediaTracker({ onMediaChange: (r) => changes.push(r) });
+        mtBt.feedHmiMetadata({ firstLineText: 'First Lyric Line', firstLineType: 3, secondLineText: 'Jay Chou', secondLineType: 1, trackId: 1 }, 1000);
+        mtBt.feedMediaPlayerState('PLAYER_STATE_PLAY', 1000, 'ExternalDeviceBtA');
+        mtBt.feedMediaPlayerMetadata([{ key: 3, value: 'First Lyric Line' }, { key: 5, value: 'Jay Chou' }], 1000, 'ExternalDeviceBtA');
+        // Stale CarPlayMedia PAUSE must NOT pause active Bluetooth!
+        mtBt.feedMediaPlayerState('PLAYER_STATE_PAUSE', 1500, 'CarPlayMedia');
+        // Next lyric arrives ONLY on ExternalDeviceBtA while HmiMediaState stays stuck on line 1
+        mtBt.feedMediaPlayerMetadata([{ key: 3, value: 'Second Lyric Line BT' }, { key: 5, value: 'Jay Chou' }], 4000, 'ExternalDeviceBtA');
+        mtBt.feedMediaPlayerTime({ elapsed: 30000, total: 240000 }, 4000, 'ExternalDeviceBtA');
+        const btSnap = mtBt.snapshot(5000, false);
+        assert.strictEqual(btSnap.title, 'Second Lyric Line BT', 'Live BT lyric from ExternalDeviceBtA must override stale HmiMediaState line 1');
+        assert.strictEqual(btSnap.playing, true, 'Idle CarPlayMedia PAUSE must not pause active BT playback');
+        assert.strictEqual(btSnap.source, 'Bluetooth');
+        assert(Math.abs(btSnap.elapsedSec - 31) < 0.2, 'Active BT progress should advance while playing');
+
+        // 3. Manual Pause on BT/USB immediately freezes progress bar; Resume immediately resumes
+        mtBt.feedMediaPlayerState('PLAYER_STATE_PAUSE', 5000, 'ExternalDeviceBtA');
+        const pausedSnap1 = mtBt.snapshot(5000, false);
+        const pausedSnap2 = mtBt.snapshot(12000, false);
+        assert.strictEqual(pausedSnap1.playing, false, 'BT PAUSE must immediately set playing=false');
+        assert.strictEqual(pausedSnap2.playing, false, 'BT PAUSE must remain playing=false');
+        assert(Math.abs(pausedSnap2.elapsedSec - pausedSnap1.elapsedSec) < 0.01, 'Progress bar must freeze while BT is paused');
+        assert(changes.indexOf('mp_pause') >= 0, 'BT PAUSE must notify onMediaChange immediately');
+        mtBt.feedMediaPlayerState('PLAYER_STATE_PLAY', 13000, 'ExternalDeviceBtA');
+        const resumedSnap = mtBt.snapshot(15000, false);
+        assert.strictEqual(resumedSnap.playing, true, 'BT PLAY must immediately resume');
+        assert(resumedSnap.elapsedSec > pausedSnap2.elapsedSec + 1.5, 'Progress bar must advance again after BT resume');
+        mtBt.stop();
+
+        // 4. Pure HmiMediaState.trackProgress silence fallback freezes after >= 3.5s silence with no MediaPlayer PLAY
+        const mtSil = new MediaTracker();
+        mtSil.feedHmiMetadata({ firstLineText: 'USB Track', firstLineType: 3, secondLineText: 'Artist U', secondLineType: 1, trackId: 9 }, 1000);
+        mtSil.feedHmiProgress({ elapsed: 10, total: 200, hasProgress: true }, 1000);
+        mtSil.feedHmiProgress({ elapsed: 11, total: 200, hasProgress: true }, 2000);
+        mtSil.feedHmiProgress({ elapsed: 12, total: 200, hasProgress: true }, 3000);
+        assert.strictEqual(mtSil.snapshot(4500, false).playing, true, 'Within 3.5s of last tick, pure HMI remains playing');
+        const silSnap = mtSil.snapshot(7000, false);
+        assert.strictEqual(silSnap.playing, false, 'After >= 3.5s of trackProgress silence without MediaPlayer PLAY, must freeze as paused');
+        assert(Math.abs(silSnap.elapsedSec - 12) < 0.01, 'Frozen elapsedSec must not run away during silence');
+        mtSil.feedHmiProgress({ elapsed: 13, total: 200, hasProgress: true }, 8000);
+        assert.strictEqual(mtSil.snapshot(8500, false).playing, true, 'New advancing trackProgress tick must resume playing');
+        mtSil.stop();
+
+        // 5. USB/BT COVER_FILE (including file:// prefix) + same-artist track switch detected by album/duration change
+        const tmpCovDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-cov-'));
+        const covA = path.join(tmpCovDir, 'cover_a.png');
+        const covB = path.join(tmpCovDir, 'cover_b.png');
+        const iconBuf = fs.readFileSync(path.join(APP_DIR, 'icon.png'));
+        // Make two distinct valid PNGs by tweaking a tEXt/comment or using solid PNG generator -> append benign trailing bytes after IEND? Better: copy icon + modify 1 byte? No, generate two distinct tiny valid PNGs!
+        const zlibMod = require('zlib');
+        function makeTinyPng(r, g, b) {
+            const crcTbl = new Uint32Array(256);
+            for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1); crcTbl[n] = c >>> 0; }
+            const crc32 = (buf) => { let c = 0xffffffff; for (let i = 0; i < buf.length; i++) c = crcTbl[(c ^ buf[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+            const chunk = (type, data) => {
+                const b = Buffer.alloc(12 + data.length);
+                b.writeUInt32BE(data.length, 0);
+                b.write(type, 4, 4, 'ascii');
+                data.copy(b, 8);
+                b.writeUInt32BE(crc32(b.slice(4, 8 + data.length)), 8 + data.length);
+                return b;
+            };
+            const ihdr = Buffer.alloc(13);
+            ihdr.writeUInt32BE(2, 0); ihdr.writeUInt32BE(2, 4); ihdr[8] = 8; ihdr[9] = 2;
+            const raw = Buffer.from([0, r, g, b, r, g, b, 0, r, g, b, r, g, b]);
+            return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlibMod.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+        }
+        fs.writeFileSync(covA, makeTinyPng(220, 40, 40));
+        fs.writeFileSync(covB, makeTinyPng(40, 120, 240));
+        const mtUsb = new MediaTracker();
+        mtUsb.feedMediaPlayerState('PLAYER_STATE_PLAY', 1000, 'UsbFrontA');
+        mtUsb.feedMediaPlayerMetadata([
+            { key: 3, value: 'USB Song 1' },
+            { key: 5, value: 'Same Artist' },
+            { key: 7, value: 'Album One' },
+            { key: 17, value: 'file://' + covA },
+        ], 1000, 'UsbFrontA');
+        mtUsb.feedMediaPlayerTime({ elapsed: 1000, total: 180000 }, 1000, 'UsbFrontA');
+        await new Promise((res) => setTimeout(res, 60));
+        assert(mtUsb.cover && mtUsb.cover.id, 'USB file:// COVER_FILE must load and decode');
+        const usbCov1 = mtUsb.cover.id;
+        // Switch to Track 2 by SAME artist with new COVER_FILE & duration
+        mtUsb.feedMediaPlayerMetadata([
+            { key: 3, value: 'USB Song 2' },
+            { key: 5, value: 'Same Artist' },
+            { key: 7, value: 'Album Two' },
+            { key: 17, value: covB },
+        ], 5000, 'UsbFrontA');
+        mtUsb.feedMediaPlayerTime({ elapsed: 1000, total: 240000 }, 5000, 'UsbFrontA');
+        await new Promise((res) => setTimeout(res, 60));
+        assert(mtUsb.cover && mtUsb.cover.id !== usbCov1, 'Switching USB track by same artist must update cover art to new COVER_FILE');
+        assert.strictEqual(mtUsb.snapshot(5200, false).source, 'USB');
+        mtUsb.stop();
+        fs.rmSync(tmpCovDir, { recursive: true, force: true });
     });
 
     console.log('\nAll ' + passed + ' tests passed.');

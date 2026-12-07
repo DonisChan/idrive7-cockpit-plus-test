@@ -29,6 +29,52 @@ function normId(v) {
     return String(v);
 }
 
+function sourceLabelForInstance(inst) {
+    const s = String(inst || '');
+    if (/carplay/i.test(s)) return 'CarPlay';
+    if (/androidauto|aap/i.test(s)) return 'Android Auto';
+    if (/bt|bluetooth|a2dp/i.test(s)) return 'Bluetooth';
+    if (/usb|ipod|mtp/i.test(s)) return 'USB';
+    if (/music|internal|hdd/i.test(s)) return 'Music';
+    if (/online/i.test(s)) return 'Online';
+    return 'Media';
+}
+
+function discoverMediaPlayerInstances(signalsApi) {
+    const list = [];
+    if (signalsApi && typeof signalsApi.loadConfig === 'function') {
+        try {
+            const cfg = signalsApi.loadConfig('de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer');
+            const ins = cfg && cfg.instances;
+            let raw = [];
+            if (Array.isArray(ins)) {
+                raw = ins.map((x) => (x && typeof x === 'object' ? (x.name || x.instance || x.id) : x));
+            } else if (ins && typeof ins === 'object') {
+                raw = Object.keys(ins);
+            } else if (typeof ins === 'string' && ins !== '*') {
+                raw = [ins];
+            }
+            for (let i = 0; i < raw.length; i++) {
+                const name = typeof raw[i] === 'string' || typeof raw[i] === 'number' ? String(raw[i]).trim() : '';
+                if (!name || name === '*') continue;
+                if (/overlay|chime|speech|tts|nav/i.test(name)) continue;
+                if (list.indexOf(name) < 0) list.push(name);
+            }
+        } catch (e) { /* fallback below */ }
+    }
+    if (!list.length) return ['CarPlayMedia'];
+    const rank = (x) => {
+        if (/carplay/i.test(x)) return 0;
+        if (/bt|bluetooth|a2dp/i.test(x)) return 1;
+        if (/usb|ipod|mtp/i.test(x)) return 2;
+        if (/androidauto|aap/i.test(x)) return 3;
+        if (/music|internal|hdd/i.test(x)) return 4;
+        return 5;
+    };
+    list.sort((a, b) => rank(a) - rank(b));
+    return list.slice(0, 10);
+}
+
 function fnv1aHex(buf) {
     if (!buf || !buf.length) return 'empty';
     let h = 2166136261;
@@ -424,11 +470,16 @@ class MediaTracker {
     constructor(opts) {
         const o = opts || {};
         this.hmiMeta = null;
+        this._hmiMetaAt = 0;
         this.hmiMainThird = '';
         this.hmiMain = null;
+        this._hmiMainAt = 0;
         this.mpMeta = null;
         this.mpPlaying = false;
         this.mpUpdatedAt = 0;
+        this._mpInstances = Object.create(null);
+        this._mpSubs = [];
+        this._activeMpInst = '';
         this.time = null; // { elapsedSec, totalSec, atMs }
         this.playing = true;
         this.source = '';
@@ -438,6 +489,7 @@ class MediaTracker {
         this.titleSinceMs = 0;
         this._lastHmiProg = null;
         this._hmiProgAdvAt = 0;
+        this._hmiProgAdvCount = 0;
         this._hmiProgStallSince = 0;
         this.cover = null; // { w, h, d, accent, id }
         this.coverRev = 0;
@@ -453,8 +505,11 @@ class MediaTracker {
         this._decodeTimer = null;
         this._coverRefetchTimer = null;
         this._coverRefetchTimer2 = null;
+        this._coverRefetchTimer3 = null;
+        this._coverFileRetryTimer = null;
         this._hmiEmptyRefetchTimer = null;
         this._decodeSeq = 0;
+        this._coverFileSeq = 0;
         this._hmiSub = null;
         this._mpSub = null;
 
@@ -506,10 +561,71 @@ class MediaTracker {
             clearTimeout(this._coverRefetchTimer2);
             this._coverRefetchTimer2 = null;
         }
+        if (this._coverRefetchTimer3) {
+            clearTimeout(this._coverRefetchTimer3);
+            this._coverRefetchTimer3 = null;
+        }
+        if (this._coverFileRetryTimer) {
+            clearTimeout(this._coverFileRetryTimer);
+            this._coverFileRetryTimer = null;
+        }
         if (this._hmiEmptyRefetchTimer) {
             clearTimeout(this._hmiEmptyRefetchTimer);
             this._hmiEmptyRefetchTimer = null;
         }
+    }
+
+    _getMpSlot(instName) {
+        const inst = instName || 'CarPlayMedia';
+        let slot = this._mpInstances[inst];
+        if (!slot) {
+            slot = {
+                inst,
+                source: sourceLabelForInstance(inst),
+                meta: null,
+                metaAt: 0,
+                time: null,
+                timeAt: 0,
+                playing: null,
+                stateAt: 0,
+                updatedAt: 0,
+            };
+            this._mpInstances[inst] = slot;
+        }
+        return slot;
+    }
+
+    _pickActiveMp() {
+        const keys = Object.keys(this._mpInstances);
+        let best = null;
+        for (let i = 0; i < keys.length; i++) {
+            const e = this._mpInstances[keys[i]];
+            if (!e) continue;
+            if (!e.meta && !e.time && e.playing === null) continue;
+            if (e.playing !== true && e.meta && /^(Android Auto|Apple CarPlay)$/i.test(e.meta.title) && !e.meta.artist) continue;
+            if (!best) {
+                best = e;
+                continue;
+            }
+            const ePlay = e.playing === true ? 1 : 0;
+            const bPlay = best.playing === true ? 1 : 0;
+            if (ePlay !== bPlay) {
+                if (ePlay > bPlay) best = e;
+                continue;
+            }
+            const eHasMeta = e.meta && e.meta.title ? 1 : 0;
+            const bHasMeta = best.meta && best.meta.title ? 1 : 0;
+            if (eHasMeta !== bHasMeta && !(ePlay && e.time && !best.time)) {
+                if (eHasMeta > bHasMeta) best = e;
+                continue;
+            }
+            if (e.updatedAt !== best.updatedAt) {
+                if (e.updatedAt > best.updatedAt) best = e;
+                continue;
+            }
+            if (e.inst === 'CarPlayMedia' && best.inst !== 'CarPlayMedia') best = e;
+        }
+        return best;
     }
 
     _markTrackChanged() {
@@ -583,6 +699,10 @@ class MediaTracker {
             clearTimeout(this._coverRefetchTimer2);
             this._coverRefetchTimer2 = null;
         }
+        if (this._coverRefetchTimer3) {
+            clearTimeout(this._coverRefetchTimer3);
+            this._coverRefetchTimer3 = null;
+        }
         const changedAt = Date.now();
         this._coverRefetchTimer = setTimeout(() => {
             this._coverRefetchTimer = null;
@@ -604,6 +724,17 @@ class MediaTracker {
         }, 1800);
         if (this._coverRefetchTimer2 && typeof this._coverRefetchTimer2.unref === 'function') {
             this._coverRefetchTimer2.unref();
+        }
+        // Third stage for slow Bluetooth AVRCP BIP cover deliveries (2-3s)
+        this._coverRefetchTimer3 = setTimeout(() => {
+            this._coverRefetchTimer3 = null;
+            if (this._stopped) return;
+            if (this._coverPending && this._coverUpdatedAt < changedAt - 1200) {
+                this._queryCoverArtNow();
+            }
+        }, 3200);
+        if (this._coverRefetchTimer3 && typeof this._coverRefetchTimer3.unref === 'function') {
+            this._coverRefetchTimer3.unref();
         }
     }
 
@@ -630,22 +761,59 @@ class MediaTracker {
                 if (!this._stopped && v) this.feedHmiCoverArt(v, false, true);
             }).catch(() => {});
         }
-        const mpx = this._mpSub && this._mpSub.proxy;
-        if (mpx && typeof mpx.getValue === 'function') {
+        const mpList = this._mpSubs.length
+            ? this._mpSubs
+            : (this._mpSub ? [{ inst: 'CarPlayMedia', sub: this._mpSub }] : []);
+        for (let i = 0; i < mpList.length; i++) {
+            const entry = mpList[i];
+            const mpx = entry && entry.sub && entry.sub.proxy;
+            if (!mpx || typeof mpx.getValue !== 'function') continue;
+            const inst = entry.inst;
             mpx.getValue('currentItemMetadata', 2500).then((v) => {
-                if (!this._stopped && v) this.feedMediaPlayerMetadata(v, Date.now());
+                if (!this._stopped && v) this.feedMediaPlayerMetadata(v, Date.now(), inst);
+            }).catch(() => {});
+            mpx.getValue('currentItemTime', 2500).then((v) => {
+                if (!this._stopped && v) this.feedMediaPlayerTime(v, Date.now(), inst);
+            }).catch(() => {});
+            mpx.getValue('playerState', 2500).then((v) => {
+                if (!this._stopped && v !== undefined && v !== null) this.feedMediaPlayerState(v, Date.now(), inst);
             }).catch(() => {});
         }
     }
 
-    _loadCoverFile(filePath) {
-        if (!filePath || typeof filePath !== 'string' || filePath.length > 360) return;
-        const seq = ++this._decodeSeq;
+    _loadCoverFile(rawPath, allowRetry) {
+        const filePath = typeof rawPath === 'string' ? rawPath.replace(/^file:\/\//i, '').trim() : '';
+        if (!filePath || filePath.length > 360 || filePath.indexOf('..') >= 0) return;
+        const fseq = ++this._coverFileSeq;
+        if (this._coverFileRetryTimer) {
+            clearTimeout(this._coverFileRetryTimer);
+            this._coverFileRetryTimer = null;
+        }
+        const onFail = () => {
+            if (!allowRetry || this._stopped || fseq !== this._coverFileSeq) return;
+            this._scheduleCoverRefetch();
+            this._coverFileRetryTimer = setTimeout(() => {
+                this._coverFileRetryTimer = null;
+                if (!this._stopped && fseq === this._coverFileSeq) {
+                    this._loadCoverFile(filePath, false);
+                }
+            }, 700);
+            if (this._coverFileRetryTimer && typeof this._coverFileRetryTimer.unref === 'function') {
+                this._coverFileRetryTimer.unref();
+            }
+        };
         fs.stat(filePath, (err, st) => {
-            if (err || !st || !st.isFile() || st.size > MAX_BYTES || seq !== this._decodeSeq || this._stopped) return;
+            if (err || !st || !st.isFile() || st.size <= 0 || st.size > MAX_BYTES || fseq !== this._coverFileSeq || this._stopped) {
+                onFail();
+                return;
+            }
             fs.readFile(filePath, (err2, buf) => {
-                if (err2 || !buf || seq !== this._decodeSeq || this._stopped) return;
-                this._applyCoverBytes('file:' + filePath, buf, true);
+                if (err2 || !buf || fseq !== this._coverFileSeq || this._stopped) {
+                    onFail();
+                    return;
+                }
+                const ok = this._applyCoverBytes('file:' + filePath, buf, true);
+                if (!ok) onFail();
             });
         });
     }
@@ -669,7 +837,10 @@ class MediaTracker {
             this.hmiMainThird = '';
         }
         const nextMainSig = this.hmiMain ? (this.hmiMain.l1 + '|' + this.hmiMain.l2 + '|' + this.hmiMain.l3) : '';
-        if (this.hmiMainThird !== prevThird || nextMainSig !== prevMainSig) this._notifyMediaChange('hmi_main');
+        if (this.hmiMainThird !== prevThird || nextMainSig !== prevMainSig) {
+            this._hmiMainAt = Date.now();
+            this._notifyMediaChange('hmi_main');
+        }
     }
 
     feedHmiMetadata(v, nowMs) {
@@ -685,13 +856,16 @@ class MediaTracker {
         }
         this._hmiEmptySince = 0;
         this._everActive = true;
-        const prevKey = this.hmiMeta ? (this.hmiMeta.title + '|' + this.hmiMeta.artist) : '';
-        const prevArtist = this.hmiMeta ? (this.hmiMeta.artist || '') : '';
-        const prevTrackId = this.hmiMeta ? this.hmiMeta.trackId : null;
+        const prevMeta = this.hmiMeta;
+        const prevKey = prevMeta ? (prevMeta.title + '|' + prevMeta.artist) : '';
+        const prevArtist = prevMeta ? (prevMeta.artist || '') : '';
+        const prevAlbum = prevMeta ? (prevMeta.album || '') : '';
+        const prevTrackId = prevMeta ? prevMeta.trackId : null;
         const nextKey = parsed.title + '|' + parsed.artist;
         this.hmiMeta = parsed;
-        this.source = 'HMI';
-        // Drop stale CarPlayMedia metadata when user switched HMI to a different source/show
+        this._hmiMetaAt = now;
+        if (!this.source) this.source = 'HMI';
+        // Drop stale non-playing MediaPlayer metadata when user switched HMI to a different source/show
         if (this.mpMeta && !this.mpPlaying &&
             this.mpMeta.artist !== parsed.title && this.mpMeta.artist !== parsed.artist &&
             this.mpMeta.title !== parsed.title) {
@@ -702,10 +876,12 @@ class MediaTracker {
             this.playing = true;
         }
         const trackIdChanged = parsed.trackId !== null && prevTrackId !== null && parsed.trackId !== prevTrackId;
-        const isLyricOnlyUpdate = !trackIdChanged && Boolean(prevArtist && parsed.artist === prevArtist);
+        const albumChanged = Boolean(prevAlbum && parsed.album && parsed.album !== prevAlbum);
+        const isLyricOnlyUpdate = !trackIdChanged && !albumChanged && Boolean(prevArtist && parsed.artist === prevArtist);
         if (!prevKey || (prevKey !== nextKey && !isLyricOnlyUpdate)) {
             if (prevKey) this.time = null;
             this._lastHmiProg = null;
+            this._hmiProgAdvCount = 0;
             this._hmiProgStallSince = 0;
             this.trackSinceMs = now;
             this._markTrackChanged();
@@ -725,6 +901,7 @@ class MediaTracker {
             if (isObj(v) && v.hasProgress === false) {
                 this.time = null;
                 this._lastHmiProg = null;
+                this._hmiProgAdvCount = 0;
                 this._hmiProgStallSince = 0;
             }
             return;
@@ -733,14 +910,23 @@ class MediaTracker {
         if (prev) {
             const dtMs = now - prev.atMs;
             const dElap = t.elapsedSec - prev.elapsedSec;
-            if ((dElap > 0.15 && dtMs >= 0 && dtMs < 15000) || (t.totalSec !== prev.totalSec && t.elapsedSec > 0)) {
+            const durationChanged = Math.abs(t.totalSec - prev.totalSec) > 1.5;
+            const trackRestarted = prev.elapsedSec > 8 && t.elapsedSec < 4;
+            if (durationChanged || trackRestarted) {
+                this._hmiProgAdvCount = 0;
+                this._hmiProgStallSince = 0;
+                this._markTrackChanged();
+                this._scheduleCoverRefetch();
+            }
+            if ((dElap > 0.15 && dtMs >= 0 && dtMs < 15000) || (durationChanged && t.elapsedSec > 0)) {
                 this._hmiProgAdvAt = now;
+                this._hmiProgAdvCount++;
                 this._hmiProgStallSince = 0;
                 if (!this.playing) {
                     this.playing = true;
                     this._notifyMediaChange('hmi_play');
                 }
-            } else if (Math.abs(dElap) <= 0.15 && t.totalSec === prev.totalSec) {
+            } else if (Math.abs(dElap) <= 0.15 && !durationChanged) {
                 if (!this._hmiProgStallSince) this._hmiProgStallSince = prev.atMs;
                 if (!this.mpPlaying && (now - this._hmiProgStallSince >= 2500) && this.playing) {
                     this.playing = false;
@@ -752,7 +938,11 @@ class MediaTracker {
             }
         }
         this._lastHmiProg = { elapsedSec: t.elapsedSec, totalSec: t.totalSec, atMs: now };
-        this.time = { elapsedSec: t.elapsedSec, totalSec: t.totalSec, atMs: now };
+        const activeMp = this._pickActiveMp();
+        const mpHasFreshTime = Boolean(activeMp && activeMp.playing === true && activeMp.time && (now - activeMp.timeAt) < 2500);
+        if (!mpHasFreshTime) {
+            this.time = { elapsedSec: t.elapsedSec, totalSec: t.totalSec, atMs: now };
+        }
     }
 
     feedHmiCoverArt(v, syncDecode, fromPoll) {
@@ -835,70 +1025,162 @@ class MediaTracker {
         return false;
     }
 
-    feedMediaPlayerState(v, nowMs) {
+    feedMediaPlayerState(v, nowMs, instName) {
         const now = typeof nowMs === 'number' ? nowMs : Date.now();
         const raw = isObj(v) ? (v.name !== undefined ? v.name : v.value) : v;
-        let playing = this.playing;
+        let playing = null;
         if (typeof raw === 'number') {
             if (raw === 1) playing = true;
             else if (raw === 2 || raw === 3) playing = false;
         } else if (typeof raw === 'string') {
-            if (/(^|_)PLAY$/i.test(raw)) playing = true;
+            if (/(^|_)PLAY(ING)?$/i.test(raw)) playing = true;
             else if (/PAUSE|STOP/i.test(raw)) playing = false;
         }
-        this.mpPlaying = playing;
-        const h = this.hmiMeta;
-        const m = this.mpMeta;
-        const carplayOwns = playing === true || !h || Boolean(m && (
-            m.title === h.title || m.artist === h.artist || m.artist === h.title || m.album === h.artist
-        ));
-        if (!playing && (!carplayOwns || (this._hmiProgAdvAt && (now - this._hmiProgAdvAt < 3500) && !m))) {
+        if (playing === null) return;
+
+        const slot = this._getMpSlot(instName);
+        slot.playing = playing;
+        slot.stateAt = now;
+        slot.updatedAt = Math.max(slot.updatedAt, now);
+
+        const activeMp = this._pickActiveMp();
+        this.mpPlaying = Boolean(activeMp && activeMp.playing === true);
+
+        if (playing === true) {
+            this._activeMpInst = slot.inst;
+            this.source = slot.source;
+            this._hmiProgStallSince = 0;
+            if (slot.meta) {
+                this.mpMeta = slot.meta;
+                this.mpUpdatedAt = slot.metaAt || now;
+            }
+            if (slot.time) {
+                this.time = slot.time;
+            }
+            if (!this.playing) {
+                this.playing = true;
+                this._notifyMediaChange('mp_play');
+            }
             return;
         }
-        if (playing !== this.playing) {
+
+        // Another MediaPlayer instance (e.g. BT or USB) is actively playing -> ignore this idle instance's PAUSE
+        if (activeMp && activeMp.playing === true && activeMp.inst !== slot.inst) {
+            return;
+        }
+
+        const h = this.hmiMeta;
+        const m = slot.meta;
+        const owns = slot.inst === this._activeMpInst || !h || Boolean(m && (
+            m.title === h.title || m.artist === h.artist || m.artist === h.title || m.album === h.artist
+        )) || (slot.timeAt > 0 && now - slot.timeAt < 10000);
+        if (!owns || (this._hmiProgAdvAt && (now - this._hmiProgAdvAt < 3500) && !m && slot.inst !== this._activeMpInst)) {
+            return;
+        }
+        if (this.playing) {
             if (this.time) {
-                const prog = this._computeProgress(now);
+                const prog = this._computeProgress(now, true);
                 if (prog) this.time = { elapsedSec: prog.elapsedSec, totalSec: prog.totalSec, atMs: now };
             }
-            this.playing = playing;
+            this.playing = false;
+            this._notifyMediaChange('mp_pause');
         }
     }
 
-    feedMediaPlayerMetadata(v, nowMs) {
+    feedMediaPlayerMetadata(v, nowMs, instName) {
         const now = typeof nowMs === 'number' ? nowMs : Date.now();
         const parsed = parseMediaPlayerMetadata(v);
-        const prevTrack = this.mpMeta ? (this.mpMeta.title + '|' + this.mpMeta.artist) : '';
-        const prevArtist = this.mpMeta ? (this.mpMeta.artist || '') : '';
-        this.mpMeta = parsed;
-        if (!parsed) return;
-        this._everActive = true;
-        this.mpUpdatedAt = now;
-        if (!this.source) this.source = 'CarPlay';
+        const slot = this._getMpSlot(instName);
+        if (!parsed) {
+            slot.meta = null;
+            if (slot.inst === this._activeMpInst) {
+                const nextActive = this._pickActiveMp();
+                this.mpMeta = nextActive ? nextActive.meta : null;
+            }
+            return;
+        }
+        if (slot.playing !== true && /^(Android Auto|Apple CarPlay)$/i.test(parsed.title) && !parsed.artist) {
+            return;
+        }
+
+        const prev = slot.meta;
+        const prevTrack = prev ? (prev.title + '|' + prev.artist) : '';
+        const prevArtist = prev ? (prev.artist || '') : '';
+        const prevAlbum = prev ? (prev.album || '') : '';
         const nextTrack = parsed.title + '|' + parsed.artist;
-        const trackChanged = Boolean(prevTrack && prevTrack !== nextTrack);
-        const isLyricOnlyUpdate = Boolean(prevArtist && parsed.artist === prevArtist);
+        const artistChanged = Boolean(prev && prevArtist && parsed.artist && prevArtist !== parsed.artist);
+        const albumChanged = Boolean(prev && prevAlbum && parsed.album && prevAlbum !== parsed.album);
+        const coverFileChanged = Boolean(parsed.coverFile && (!prev || parsed.coverFile !== prev.coverFile));
+        const trackChanged = Boolean(!prev || artistChanged || albumChanged || coverFileChanged || (prevTrack !== nextTrack && !prevArtist));
+        const isLyricOnlyUpdate = Boolean(prev && !artistChanged && !albumChanged && !coverFileChanged && prevArtist && parsed.artist === prevArtist && prev.title !== parsed.title);
+
+        slot.meta = parsed;
+        slot.metaAt = now;
+        slot.updatedAt = Math.max(slot.updatedAt, now);
+
+        const activeMp = this._pickActiveMp();
+        if (activeMp && activeMp.playing === true && activeMp.inst !== slot.inst) {
+            return;
+        }
+
+        this._activeMpInst = slot.inst;
+        this.mpMeta = parsed;
+        this.mpUpdatedAt = now;
+        this._everActive = true;
+        this.source = slot.source;
+
         if (trackChanged && !isLyricOnlyUpdate) {
-            this.time = null;
+            if (prev && (!slot.timeAt || now - slot.timeAt > 1500)) {
+                this.time = null;
+            }
+            this._hmiProgAdvCount = 0;
             this.trackSinceMs = now;
             this._markTrackChanged();
         } else if (!this.trackSinceMs) {
             this.trackSinceMs = now;
         }
-        if (parsed.coverFile) {
-            this._loadCoverFile(parsed.coverFile);
+        if (parsed.coverFile && (coverFileChanged || !this.cover || this._coverPending)) {
+            this._loadCoverFile(parsed.coverFile, true);
         } else if (trackChanged && !isLyricOnlyUpdate) {
             this._scheduleCoverRefetch();
         }
-        if (prevTrack !== nextTrack) {
+        if (prevTrack !== nextTrack || !prev) {
             this._notifyMediaChange('mp_meta');
         }
     }
 
-    feedMediaPlayerTime(v, nowMs) {
+    feedMediaPlayerTime(v, nowMs, instName) {
         const now = typeof nowMs === 'number' ? nowMs : Date.now();
         const t = parseTimeStruct(v);
         if (!t) return;
-        this.time = { elapsedSec: t.elapsedSec, totalSec: t.totalSec, atMs: now };
+        const slot = this._getMpSlot(instName);
+        const prevTime = slot.time;
+        const durationChanged = Boolean(prevTime && Math.abs(t.totalSec - prevTime.totalSec) > 1.5);
+        const trackRestarted = Boolean(prevTime && prevTime.elapsedSec > 8 && t.elapsedSec < 4);
+        slot.time = { elapsedSec: t.elapsedSec, totalSec: t.totalSec, atMs: now };
+        slot.timeAt = now;
+        slot.updatedAt = Math.max(slot.updatedAt, now);
+
+        const activeMp = this._pickActiveMp();
+        if (activeMp && activeMp.playing === true && activeMp.inst !== slot.inst) {
+            return;
+        }
+        this.time = slot.time;
+        if (!this._activeMpInst) this._activeMpInst = slot.inst;
+        if (prevTime && (t.elapsedSec - prevTime.elapsedSec) > 0.15 && (now - prevTime.atMs) < 15000) {
+            if (slot.playing === null && !this.playing) {
+                this.playing = true;
+                this._notifyMediaChange('mp_play');
+            }
+        }
+        if (durationChanged || trackRestarted) {
+            this._markTrackChanged();
+            if (slot.meta && slot.meta.coverFile) {
+                this._loadCoverFile(slot.meta.coverFile, true);
+            } else {
+                this._scheduleCoverRefetch();
+            }
+        }
     }
 
     triggerBcClick(reason, nowMs) {
@@ -1001,9 +1283,10 @@ class MediaTracker {
         return false;
     }
 
-    _computeProgress(nowMs) {
+    _computeProgress(nowMs, effectivePlaying) {
         if (!this.time || !(this.time.totalSec > 0)) return null;
-        const addSec = this.playing ? Math.max(0, (nowMs - this.time.atMs) / 1000) : 0;
+        const isPlay = effectivePlaying !== undefined ? Boolean(effectivePlaying) : this.playing;
+        const addSec = isPlay ? Math.max(0, (nowMs - this.time.atMs) / 1000) : 0;
         const elapsedSec = Math.min(this.time.totalSec, Math.max(0, this.time.elapsedSec + addSec));
         const totalSec = this.time.totalSec;
         return {
@@ -1060,13 +1343,25 @@ class MediaTracker {
         let title = '';
         let artist = '';
         const h = this.hmiMeta;
-        const m = this.mpMeta;
+        const activeMp = this._pickActiveMp();
+        const m = activeMp ? activeMp.meta : this.mpMeta;
+        const mAt = activeMp ? (activeMp.metaAt || 0) : (this.mpUpdatedAt || 0);
+        const mPlaying = Boolean(activeMp && activeMp.playing === true);
+        const hAt = this._hmiMetaAt || 0;
         const mpMatchesHmi = Boolean(h && m && m.explicitTitle && (
             m.title === h.title || m.artist === h.title || m.artist === h.artist || m.album === h.artist ||
-            this.mpPlaying
+            mPlaying
+        ));
+        const mpFresherThanHmi = Boolean(m && m.title && (
+            !h ||
+            (mPlaying && (!h.explicitTitle || mAt >= hAt)) ||
+            (mAt > hAt && (mpMatchesHmi || !h.explicitTitle))
         ));
 
-        if (h && h.explicitTitle) {
+        if (mpFresherThanHmi) {
+            title = m.title;
+            artist = m.artist || (h ? (h.artist || (!h.explicitTitle ? h.title : '')) : '') || m.album || '';
+        } else if (h && h.explicitTitle) {
             title = h.title;
             artist = h.artist || (mpMatchesHmi ? m.artist : '');
         } else if (m && m.title && (!h || mpMatchesHmi)) {
@@ -1107,13 +1402,21 @@ class MediaTracker {
         }
 
         const active = Boolean(title);
-        const prog = active ? this._computeProgress(now) : null;
+        const hmiSilentPause = Boolean(
+            this.playing &&
+            !mPlaying &&
+            this.time &&
+            this._hmiProgAdvCount >= 2 &&
+            (now - this.time.atMs) >= 3500
+        );
+        const effectivePlaying = this.playing && !hmiSilentPause;
+        const prog = active ? this._computeProgress(now, effectivePlaying) : null;
 
         return {
             active,
             everActive: Boolean(this._everActive || active),
-            playing: this.playing,
-            source: this.source || (m ? 'CarPlay' : ''),
+            playing: effectivePlaying,
+            source: activeMp ? activeMp.source : (this.source || (m ? 'CarPlay' : '')),
             title,
             artist,
             elapsedSec: prog ? prog.elapsedSec : null,
@@ -1124,7 +1427,7 @@ class MediaTracker {
             coverRev: this.coverRev,
             trackSinceMs: this.trackSinceMs || now,
             titleSinceMs: this.titleSinceMs || this.trackSinceMs || now,
-            rawShape: h ? h.shape : (m ? 'CarPlayMeta' : '--'),
+            rawShape: h ? h.shape : (m ? (activeMp ? activeMp.source : 'CarPlayMeta') : '--'),
             page: PAGES[this.pageIndex] || 'media',
             bcStep: this.bcStep,
             bcClicks: this.bcClicks,
@@ -1170,18 +1473,25 @@ class MediaTracker {
             ), (r) => { this._hmiSub = r; });
         } catch (e) { /* optional */ }
 
-        try {
-            addSub(ctx.signals.watch(
-                'de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer',
-                'CarPlayMedia',
-                {
-                    currentItemMetadata: (v) => this.feedMediaPlayerMetadata(v, Date.now()),
-                    currentItemTime: (v) => this.feedMediaPlayerTime(v, Date.now()),
-                    playerState: (v) => this.feedMediaPlayerState(v, Date.now()),
-                },
-                log
-            ), (r) => { this._mpSub = r; });
-        } catch (e) { /* optional */ }
+        const mpInsts = discoverMediaPlayerInstances(ctx.signals);
+        for (let i = 0; i < mpInsts.length; i++) {
+            const inst = mpInsts[i];
+            try {
+                addSub(ctx.signals.watch(
+                    'de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer',
+                    inst,
+                    {
+                        currentItemMetadata: (v) => this.feedMediaPlayerMetadata(v, Date.now(), inst),
+                        currentItemTime: (v) => this.feedMediaPlayerTime(v, Date.now(), inst),
+                        playerState: (v) => this.feedMediaPlayerState(v, Date.now(), inst),
+                    },
+                    log
+                ), (r) => {
+                    this._mpSubs.push({ inst, sub: r });
+                    if (inst === 'CarPlayMedia' || !this._mpSub) this._mpSub = r;
+                });
+            } catch (e) { /* optional */ }
+        }
 
         if (!o.skipStalk) {
             try {
@@ -1214,6 +1524,7 @@ class MediaTracker {
             } catch (e) { /* ignore */ }
         }
         this._subs = [];
+        this._mpSubs = [];
         this._hmiSub = null;
         this._mpSub = null;
     }
@@ -1265,4 +1576,6 @@ module.exports = {
     fnv1aHex,
     normId,
     getDemoCover,
+    discoverMediaPlayerInstances,
+    sourceLabelForInstance,
 };
