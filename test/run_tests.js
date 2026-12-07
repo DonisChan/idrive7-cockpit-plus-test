@@ -4282,6 +4282,100 @@ function inBox(x, y, box) {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
+    /* 36. v0.9.24 Cover Art Stability Regressions */
+    await test('v0.9.24 cover art stability: poll immunity, timer cancel, same-track protection, inline-over-uri, strict chunking', () => {
+        const iconPng = fs.readFileSync(path.join(APP_DIR, 'icon.png'));
+
+        // 1. Transition { totalSize: 0 } followed by valid cover cancels _hmiEmptyRefetchTimer & never clears cover after +6s
+        const mt1 = new MediaTracker();
+        mt1.feedHmiMetadata({ firstLineText: 'Song 1', firstLineType: 3, secondLineText: 'Artist 1', secondLineType: 1, trackId: 1 }, Date.now());
+        mt1.feedHmiCoverArt({ totalSize: 0, coverArt: [] }, true, false);
+        assert(mt1._hmiEmptyRefetchTimer, 'Empty transition cover should arm _hmiEmptyRefetchTimer while pending');
+        assert(mt1._coverClearAt > 0, 'Empty transition cover should arm 5s grace clear while pending');
+        assert.strictEqual(mt1.feedHmiCoverArt({ coverArtId: 1, totalSize: iconPng.length, offset: 0, coverArt: iconPng }, true, false), true);
+        assert.strictEqual(mt1._hmiEmptyRefetchTimer, null, 'Valid cover arrival must cancel _hmiEmptyRefetchTimer');
+        assert.strictEqual(mt1._coverClearAt, 0, 'Valid cover arrival must clear _coverClearAt');
+        assert.strictEqual(mt1._coverPending, false, 'Valid cover arrival must mark _coverPending=false');
+        const snap1 = mt1.snapshot(Date.now() + 6000, false);
+        assert(snap1.cover && snap1.cover.d, 'Cover must remain present past 5s window after valid arrival');
+        mt1.stop();
+
+        // 2. Cover arrives BEFORE playerMetadata and CarPlayMedia arrives after; poll { totalSize: 0 } never clears cover or _chunkState
+        const mt2 = new MediaTracker();
+        assert.strictEqual(mt2.feedHmiCoverArt({ coverArtId: 2, totalSize: iconPng.length, offset: 0, coverArt: iconPng }, true, false), true);
+        mt2.feedHmiMetadata({ firstLineText: 'Song 2', firstLineType: 3, secondLineText: 'Artist 2', secondLineType: 1, trackId: 2 }, Date.now());
+        mt2.feedMediaPlayerMetadata([{ key: 'TITLE', value: 'Song 2' }, { key: 'ARTIST', value: 'Artist 2' }], Date.now());
+        assert.strictEqual(mt2._coverPending, false, 'Cover received just before metadata must keep _coverPending=false');
+        const half = Math.floor(iconPng.length / 2);
+        assert.strictEqual(mt2.feedHmiCoverArt({ coverArtId: 99, totalSize: iconPng.length, offset: 0, coverArt: iconPng.slice(0, half) }, true, false), false);
+        assert(mt2._chunkState, 'Chunk 0 should start multi-chunk state');
+        assert.strictEqual(mt2.feedHmiCoverArt({ totalSize: 0, coverArt: [] }, false, true), false, 'Poll empty response must return false');
+        assert.strictEqual(mt2._coverClearAt, 0, 'fromPoll=true empty response must NEVER arm _coverClearAt');
+        assert(mt2._chunkState, 'fromPoll=true empty response must NEVER abort active _chunkState');
+        assert.strictEqual(mt2.snapshot(Date.now() + 6000, false).cover.id, mt2.cover.id, 'Poll empty response must NEVER clear cover');
+        mt2.stop();
+
+        // 3. Mid-song stray { totalSize: 0 } broadcast on same track after cover is shown must NOT wipe cover
+        const mt3 = new MediaTracker();
+        mt3.feedHmiMetadata({ firstLineText: 'Song 3', firstLineType: 3, secondLineText: 'Artist 3', secondLineType: 1, trackId: 3 }, Date.now());
+        assert.strictEqual(mt3.feedHmiCoverArt({ coverArtId: 3, totalSize: iconPng.length, offset: 0, coverArt: iconPng }, true, false), true);
+        mt3.feedHmiCoverArt({ totalSize: 0, coverArt: [] }, true, false);
+        assert.strictEqual(mt3._coverClearAt, 0, 'Mid-song stray totalSize:0 broadcast must NOT arm _coverClearAt');
+        assert(mt3.snapshot(Date.now() + 6000, false).cover, 'Cover must remain intact on mid-song stray totalSize:0');
+        mt3.stop();
+
+        // 4a. Track A (with cover) -> Track B (no cover): meta -> empty clears stale Cover A after 5s
+        const mt4a = new MediaTracker();
+        mt4a.feedHmiMetadata({ firstLineText: 'Track A', firstLineType: 3, secondLineText: 'Artist A', secondLineType: 1, trackId: 10 }, Date.now());
+        assert.strictEqual(mt4a.feedHmiCoverArt({ coverArtId: 10, totalSize: iconPng.length, offset: 0, coverArt: iconPng }, true, false), true);
+        mt4a._coverUpdatedAt = Date.now() - 3000;
+        mt4a._lastTrackChangeAt = Date.now() - 3000;
+        mt4a.feedHmiMetadata({ firstLineText: 'Track B', firstLineType: 3, secondLineText: 'Artist B', secondLineType: 1, trackId: 11 }, Date.now());
+        assert.strictEqual(mt4a._coverPending, true, 'Switching to new track after >1.2s must set _coverPending=true');
+        mt4a.feedHmiCoverArt({ totalSize: 0, coverArt: [] }, true, false);
+        assert(mt4a._coverClearAt > 0, 'New track without cover must arm 5s clear on empty broadcast');
+        assert.strictEqual(mt4a.snapshot(Date.now() + 6000, false).cover, null, 'Stale Cover A must clear after 5s grace on Track B');
+        mt4a.stop();
+
+        // 4b. Track A (with cover) -> Track B (no cover): empty -> meta clears stale Cover A after 5s
+        const mt4b = new MediaTracker();
+        mt4b.feedHmiMetadata({ firstLineText: 'Track A', firstLineType: 3, secondLineText: 'Artist A', secondLineType: 1, trackId: 20 }, Date.now());
+        assert.strictEqual(mt4b.feedHmiCoverArt({ coverArtId: 20, totalSize: iconPng.length, offset: 0, coverArt: iconPng }, true, false), true);
+        mt4b._coverUpdatedAt = Date.now() - 3000;
+        mt4b._lastTrackChangeAt = Date.now() - 3000;
+        mt4b.feedHmiCoverArt({ totalSize: 0, coverArt: [] }, true, false);
+        assert.strictEqual(mt4b._coverClearAt, 0, 'Empty before metadata must not clear Track A before switch');
+        mt4b.feedHmiMetadata({ firstLineText: 'Track B', firstLineType: 3, secondLineText: 'Artist B', secondLineType: 1, trackId: 21 }, Date.now());
+        assert(mt4b._coverClearAt > 0, 'Track switch immediately after empty broadcast must arm 5s clear');
+        assert.strictEqual(mt4b.snapshot(Date.now() + 6000, false).cover, null, 'Stale Cover A must clear after 5s grace (empty->meta order)');
+        mt4b.stop();
+
+        // 5. Inline coverArt bytes take priority over unreadable uri/filePath
+        const mt5 = new MediaTracker();
+        mt5.feedHmiMetadata({ firstLineText: 'Song 5', firstLineType: 3, secondLineText: 'Artist 5', secondLineType: 1, trackId: 5 }, Date.now());
+        assert.strictEqual(mt5.feedHmiCoverArt({
+            coverArtId: 5,
+            uri: '/nonexistent/path/cover.png',
+            totalSize: iconPng.length,
+            offset: 0,
+            coverArt: iconPng,
+        }, true, false), true, 'Inline coverArt bytes must take priority over unreadable uri');
+        assert(mt5.cover && mt5.cover.d, 'Inline cover must decode cleanly despite unreadable uri');
+        mt5.stop();
+
+        // 6. Orphaned trailing chunk (offset > 0 without chunk 0) and non-image garbage do not clobber cover or _decodeSeq
+        const mt6 = new MediaTracker();
+        mt6.feedHmiMetadata({ firstLineText: 'Song 6', firstLineType: 3, secondLineText: 'Artist 6', secondLineType: 1, trackId: 6 }, Date.now());
+        assert.strictEqual(mt6.feedHmiCoverArt({ coverArtId: 6, totalSize: iconPng.length, offset: 0, coverArt: iconPng }, true, false), true);
+        const seqBefore = mt6._decodeSeq;
+        const coverIdBefore = mt6.cover.id;
+        assert.strictEqual(mt6.feedHmiCoverArt({ coverArtId: 60, totalSize: iconPng.length, offset: 16, coverArt: iconPng.slice(16) }, true, false), false, 'Orphaned trailing chunk must be rejected');
+        assert.strictEqual(mt6.feedHmiCoverArt({ coverArtId: 61, totalSize: 64, offset: 0, coverArt: Buffer.alloc(64, 0x00) }, true, false), false, 'Non-JPEG/PNG garbage buffer must be rejected');
+        assert.strictEqual(mt6._decodeSeq, seqBefore, 'Rejected orphan/garbage packets must not bump _decodeSeq');
+        assert.strictEqual(mt6.cover.id, coverIdBefore, 'Existing cover must remain intact after orphan/garbage packets');
+        mt6.stop();
+    });
+
     console.log('\nAll ' + passed + ' tests passed.');
     process.exit(0);
 })().catch((err) => {
