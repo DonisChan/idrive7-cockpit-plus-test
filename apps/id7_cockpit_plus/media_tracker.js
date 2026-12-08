@@ -634,7 +634,7 @@ class MediaTracker {
             this.cover &&
             this._coverUpdatedAt > 0 &&
             (wallNow - this._coverUpdatedAt) <= 1200 &&
-            this._coverUpdatedAt >= this._lastTrackChangeAt
+            (!this._coverPending || this._coverUpdatedAt >= this._lastTrackChangeAt)
         );
         this._lastTrackChangeAt = wallNow;
         this._coverPending = !coverJustArrived;
