@@ -996,7 +996,7 @@ class NavTracker {
             routeActive = true;
             usedBridge = true;
             show = null;
-            const hasTurnData = Boolean(brActive.road || brActive.dir || brActive.iconPng || typeof brActive.turnMeters === 'number');
+            const hasTurnData = Boolean(brActive.road || brActive.dir || brActive.iconPng || brActive.lanePng || typeof brActive.turnMeters === 'number');
             if (hasTurnData) {
                 const dFmt = formatBridgeDist(brActive.turnMeters);
                 let thenObj = null;
@@ -1036,6 +1036,10 @@ class NavTracker {
                     lanes: brLanes,
                     iconPng: typeof brActive.iconPng === 'string' ? brActive.iconPng : '',
                     iconHash: typeof brActive.iconHash === 'string' ? brActive.iconHash : '',
+                    lanePng: typeof brActive.lanePng === 'string' ? brActive.lanePng : '',
+                    laneHash: typeof brActive.laneHash === 'string' ? brActive.laneHash : '',
+                    laneW: typeof brActive.laneW === 'number' ? brActive.laneW : 0,
+                    laneH: typeof brActive.laneH === 'number' ? brActive.laneH : 0,
                     src: 'bridge',
                 };
             }

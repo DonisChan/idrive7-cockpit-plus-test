@@ -1645,8 +1645,10 @@ class OverlayRenderer {
                 const effTurnPlate = hideStockMBadge
                     ? (turnCardPlate === 'glass_frost' ? 'frost_solid' : 'glass_solid')
                     : turnCardPlate;
+                const hasLaneImg = Boolean(turnCardGuide && typeof turnCardGuide.lanePng === 'string' && turnCardGuide.lanePng.length >= 24);
+                const baseCardW = hasLaneImg ? Math.max(TURN_CARD_BASE.w, 468) : TURN_CARD_BASE.w;
                 const baseCardH = hideStockMBadge ? 95 : TURN_CARD_BASE.h;
-                const tcW = Math.round(TURN_CARD_BASE.w * turnCardScale);
+                const tcW = Math.round(baseCardW * turnCardScale);
                 const tcH = Math.round(baseCardH * turnCardScale);
                 const tcScaledBase = {
                     x: 960 - Math.round(tcW / 2),
@@ -1658,7 +1660,12 @@ class OverlayRenderer {
                     minX: 220, maxX: 1740 - tcScaledBase.w, minY: 0, maxY: 540,
                 });
                 const lTc = this._ensureOrLocal('guidance_turn_card', Object.assign({ target: 'panel', visible: true, z: 15 }, tcRect));
-                const tk = [hudNavKey(turnCardGuide), effTurnPlate, hideStockMBadge ? 1 : 0, turnCardAlign, turnCardTextOffsetX, tcRect.w + 'x' + tcRect.h, getLanguage()].join('|');
+                const tk = [
+                    hudNavKey(turnCardGuide),
+                    (turnCardGuide && turnCardGuide.iconHash) || '',
+                    (turnCardGuide && turnCardGuide.laneHash) || '',
+                    effTurnPlate, hideStockMBadge ? 1 : 0, turnCardAlign, turnCardTextOffsetX, tcRect.w + 'x' + tcRect.h, getLanguage()
+                ].join('|');
                 if (tk !== lTc._renderedKey || (this.cr && !lTc.prevBuf)) {
                     this._paintClusterTurnCard(lTc.cv, turnCardGuide, units, effTurnPlate, turnCardScale, turnCardAlign, turnCardTextOffsetX);
                     lTc._renderedKey = tk;
@@ -3240,6 +3247,46 @@ class OverlayRenderer {
         }
     }
 
+    _blitRgbaBilinear(cv, img, dstX0, dstY0, dstW, dstH) {
+        if (!cv || !img || !img.rgba || img.w <= 0 || img.h <= 0 || dstW <= 0 || dstH <= 0) return;
+        const sw = img.w, sh = img.h, sbuf = img.rgba;
+        const dbuf = cv.d, cw = cv.w, ch = cv.h;
+        for (let dy = 0; dy < dstH; dy++) {
+            const py = dstY0 + dy;
+            if (py < 0 || py >= ch) continue;
+            const sy = ((dy + 0.5) * sh) / dstH - 0.5;
+            const y0 = clamp(Math.floor(sy), 0, sh - 1);
+            const y1 = Math.min(sh - 1, y0 + 1);
+            const fy = clamp(sy - y0, 0, 1);
+            for (let dx = 0; dx < dstW; dx++) {
+                const px = dstX0 + dx;
+                if (px < 0 || px >= cw) continue;
+                const sx = ((dx + 0.5) * sw) / dstW - 0.5;
+                const x0 = clamp(Math.floor(sx), 0, sw - 1);
+                const x1 = Math.min(sw - 1, x0 + 1);
+                const fx = clamp(sx - x0, 0, 1);
+                const o00 = (y0 * sw + x0) * 4, o10 = (y0 * sw + x1) * 4;
+                const o01 = (y1 * sw + x0) * 4, o11 = (y1 * sw + x1) * 4;
+                const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy);
+                const w01 = (1 - fx) * fy, w11 = fx * fy;
+                const sa = (sbuf[o00 + 3] * w00 + sbuf[o10 + 3] * w10 + sbuf[o01 + 3] * w01 + sbuf[o11 + 3] * w11) / 255;
+                if (sa <= 0.01) continue;
+                const sr = sbuf[o00] * w00 + sbuf[o10] * w10 + sbuf[o01] * w01 + sbuf[o11] * w11;
+                const sg = sbuf[o00 + 1] * w00 + sbuf[o10 + 1] * w10 + sbuf[o01 + 1] * w01 + sbuf[o11 + 1] * w11;
+                const sb = sbuf[o00 + 2] * w00 + sbuf[o10 + 2] * w10 + sbuf[o01 + 2] * w01 + sbuf[o11 + 2] * w11;
+                const di = (py * cw + px) * 4;
+                const da = dbuf[di + 3] / 255;
+                const outA = sa + da * (1 - sa);
+                if (outA > 0.002) {
+                    dbuf[di] = Math.round((sr * sa + dbuf[di] * da * (1 - sa)) / outA);
+                    dbuf[di + 1] = Math.round((sg * sa + dbuf[di + 1] * da * (1 - sa)) / outA);
+                    dbuf[di + 2] = Math.round((sb * sa + dbuf[di + 2] * da * (1 - sa)) / outA);
+                    dbuf[di + 3] = Math.min(255, Math.round(outA * 255));
+                }
+            }
+        }
+    }
+
     _paintClusterTurnCard(cv, guide, units, plateOpt, scaleOpt, alignOpt, textOffsetXOpt) {
         cv.clear(COL.clear);
         if (!guide) return false;
@@ -3256,6 +3303,32 @@ class OverlayRenderer {
         const arrowSlotW = Math.round(48 * hFit);
         const innerGap = Math.max(6, Math.round(9 * sc));
 
+        // 解码并缓存 CarPlay 多车道引导图（如 300x150 裁剪后宽图）
+        let laneImg = null;
+        let laneDrawW = 0;
+        let laneDrawH = 0;
+        let laneReserveW = 0;
+        const laneGap = Math.max(10, Math.round(12 * sc));
+        if (guide.lanePng && typeof guide.lanePng === 'string' && guide.lanePng.length >= 24) {
+            try {
+                const laneKey = guide.laneHash || guide.lanePng.slice(0, 32);
+                if (!this._turnLaneCache || this._turnLaneCache.key !== laneKey) {
+                    const dec = decodeImage(Buffer.from(guide.lanePng, 'base64'));
+                    this._turnLaneCache = { key: laneKey, img: dec || null };
+                }
+                const cand = this._turnLaneCache && this._turnLaneCache.img;
+                if (cand && cand.w > 0 && cand.h > 0 && cand.rgba) {
+                    const maxLaneW = Math.min(Math.round(156 * sc), Math.round(cv.w * 0.36));
+                    const maxLaneH = Math.max(24, cv.h - Math.round(20 * hFit));
+                    const ls = Math.min(maxLaneW / cand.w, maxLaneH / cand.h);
+                    laneDrawW = Math.max(16, Math.round(cand.w * ls));
+                    laneDrawH = Math.max(16, Math.round(cand.h * ls));
+                    laneImg = cand;
+                    laneReserveW = laneGap + laneDrawW;
+                }
+            } catch (e) { laneImg = null; }
+        }
+
         const badge = guide.exitBadge ? String(guide.exitBadge).trim() : '';
         const badgeFont = Math.max(12, Math.round(15 * hFit));
         const badgeH = Math.max(18, Math.round(24 * hFit));
@@ -3271,7 +3344,7 @@ class OverlayRenderer {
 
         const distSizes = [33, 28, 24, 20].map((v) => Math.max(14, Math.round(v * hFit)));
         const roadSizes = [21, 18, 16, 14].map((v) => Math.max(12, Math.round(v * hFit)));
-        const maxFullTextW = Math.max(60, cv.w - padX * 2 - arrowSlotW - innerGap);
+        const maxFullTextW = Math.max(60, cv.w - padX * 2 - arrowSlotW - innerGap - laneReserveW);
         const maxDistW = Math.max(40, maxFullTextW - (bw + badgeGap) - unitReserve);
         const dFit = fitTextLine(cv, distStr, maxDistW, distSizes, 'bold');
 
@@ -3288,7 +3361,7 @@ class OverlayRenderer {
 
         const minBoxW = (plateStyle === 'glass_solid' || plateStyle === 'frost_solid') ? Math.round(216 * sc) : Math.round(184 * sc);
         const boxW = alignMode === 'auto_fit'
-            ? clamp(padX * 2 + arrowSlotW + innerGap + contentTextW + 8, Math.min(cv.w, minBoxW), cv.w)
+            ? clamp(padX * 2 + arrowSlotW + innerGap + contentTextW + laneReserveW + 8, Math.min(cv.w, minBoxW), cv.w)
             : cv.w;
         const boxX = Math.round((cv.w - boxW) / 2);
 
@@ -3313,44 +3386,7 @@ class OverlayRenderer {
                 const img = this._turnIconCache && this._turnIconCache.img;
                 if (img && img.w > 0 && img.h > 0 && img.rgba) {
                     const targetSz = clamp(Math.round(Math.min(arrowSlotW - 2, cv.h - Math.round(18 * hFit))), 24, 60);
-                    const dstX0 = Math.round(arrowCx - targetSz / 2);
-                    const dstY0 = Math.round(arrowCy - targetSz / 2);
-                    const sw = img.w, sh = img.h, sbuf = img.rgba;
-                    const dbuf = cv.d, cw = cv.w, ch = cv.h;
-                    for (let dy = 0; dy < targetSz; dy++) {
-                        const py = dstY0 + dy;
-                        if (py < 0 || py >= ch) continue;
-                        const sy = ((dy + 0.5) * sh) / targetSz - 0.5;
-                        const y0 = clamp(Math.floor(sy), 0, sh - 1);
-                        const y1 = Math.min(sh - 1, y0 + 1);
-                        const fy = clamp(sy - y0, 0, 1);
-                        for (let dx = 0; dx < targetSz; dx++) {
-                            const px = dstX0 + dx;
-                            if (px < 0 || px >= cw) continue;
-                            const sx = ((dx + 0.5) * sw) / targetSz - 0.5;
-                            const x0 = clamp(Math.floor(sx), 0, sw - 1);
-                            const x1 = Math.min(sw - 1, x0 + 1);
-                            const fx = clamp(sx - x0, 0, 1);
-                            const o00 = (y0 * sw + x0) * 4, o10 = (y0 * sw + x1) * 4;
-                            const o01 = (y1 * sw + x0) * 4, o11 = (y1 * sw + x1) * 4;
-                            const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy);
-                            const w01 = (1 - fx) * fy, w11 = fx * fy;
-                            const sa = (sbuf[o00 + 3] * w00 + sbuf[o10 + 3] * w10 + sbuf[o01 + 3] * w01 + sbuf[o11 + 3] * w11) / 255;
-                            if (sa <= 0.01) continue;
-                            const sr = sbuf[o00] * w00 + sbuf[o10] * w10 + sbuf[o01] * w01 + sbuf[o11] * w11;
-                            const sg = sbuf[o00 + 1] * w00 + sbuf[o10 + 1] * w10 + sbuf[o01 + 1] * w01 + sbuf[o11 + 1] * w11;
-                            const sb = sbuf[o00 + 2] * w00 + sbuf[o10 + 2] * w10 + sbuf[o01 + 2] * w01 + sbuf[o11 + 2] * w11;
-                            const di = (py * cw + px) * 4;
-                            const da = dbuf[di + 3] / 255;
-                            const outA = sa + da * (1 - sa);
-                            if (outA > 0.002) {
-                                dbuf[di] = Math.round((sr * sa + dbuf[di] * da * (1 - sa)) / outA);
-                                dbuf[di + 1] = Math.round((sg * sa + dbuf[di + 1] * da * (1 - sa)) / outA);
-                                dbuf[di + 2] = Math.round((sb * sa + dbuf[di + 2] * da * (1 - sa)) / outA);
-                                dbuf[di + 3] = Math.min(255, Math.round(outA * 255));
-                            }
-                        }
-                    }
+                    this._blitRgbaBilinear(cv, img, Math.round(arrowCx - targetSz / 2), Math.round(arrowCy - targetSz / 2), targetSz, targetSz);
                     drewBridgeIcon = true;
                 }
             } catch (e) { drewBridgeIcon = false; }
@@ -3360,7 +3396,19 @@ class OverlayRenderer {
         }
 
         const rxBase = boxX + padX + arrowSlotW + innerGap;
-        const rightEdge = boxX + boxW - padX;
+        const cardRightEdge = boxX + boxW - padX;
+        const rightEdge = laneImg ? (cardRightEdge - laneReserveW) : cardRightEdge;
+
+        if (laneImg) {
+            const divX = rightEdge + Math.round(laneGap * 0.42);
+            const divTop = Math.round(cv.h * 0.20);
+            const divH = Math.max(16, cv.h - divTop * 2);
+            cv.fillRect(divX, divTop, 1, divH, COL.divider);
+            const laneX0 = cardRightEdge - laneDrawW;
+            const laneY0 = Math.round((cv.h - laneDrawH) / 2);
+            this._blitRgbaBilinear(cv, laneImg, laneX0, laneY0, laneDrawW, laneDrawH);
+        }
+
         if (badge) {
             drawExitBadge(cv, badge, rightEdge - bw, Math.max(5, Math.round(11 * hFit)), badgeH, badgeFont);
         }

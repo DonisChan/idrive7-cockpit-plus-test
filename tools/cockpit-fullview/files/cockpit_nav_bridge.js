@@ -206,6 +206,18 @@ function sanitizePayload(rawObj, via, peer) {
     if (typeof rawObj.iconHash === 'string' && rawObj.iconHash.length > 0) {
       out.iconHash = rawObj.iconHash.slice(0, 32);
     }
+    if (typeof rawObj.lanePng === 'string' && rawObj.lanePng.length >= 24 && rawObj.lanePng.length <= 10000) {
+      out.lanePng = rawObj.lanePng;
+      if (typeof rawObj.laneW === 'number' && isFinite(rawObj.laneW) && rawObj.laneW > 0) {
+        out.laneW = Math.round(rawObj.laneW);
+      }
+      if (typeof rawObj.laneH === 'number' && isFinite(rawObj.laneH) && rawObj.laneH > 0) {
+        out.laneH = Math.round(rawObj.laneH);
+      }
+    }
+    if (typeof rawObj.laneHash === 'string' && rawObj.laneHash.length > 0) {
+      out.laneHash = rawObj.laneHash.slice(0, 32);
+    }
   }
   return out;
 }
@@ -222,7 +234,7 @@ function runDaemon() {
     var sig = JSON.stringify([
       clean.active, clean.kind, clean.dir, clean.road, clean.exit,
       clean.turnMeters, clean.remainMeters, clean.remainSec, clean.etaHour, clean.etaMin,
-      clean.iconHash || ''
+      clean.iconHash || '', clean.laneHash || ''
     ]);
     var now = Date.now();
     if (sig === lastSig && now - lastWriteMs < 800) return;
@@ -241,7 +253,7 @@ function runDaemon() {
     log('UDP socket error: ' + err.message);
   });
   sock.on('message', function (msg, rinfo) {
-    if (msg.length > 8192) return;
+    if (msg.length > 16384) return;
     var parsed = null;
     try { parsed = JSON.parse(msg.toString('utf8')); } catch (e) { return; }
     var clean = sanitizePayload(parsed, 'udp', rinfo && rinfo.address);
@@ -275,7 +287,7 @@ function runDaemon() {
       var chunks = '';
       res.setEncoding('utf8');
       res.on('data', function (d) {
-        if (chunks.length < 8192) chunks += d;
+        if (chunks.length < 16384) chunks += d;
       });
       res.on('end', function () {
         httpBusy = false;
