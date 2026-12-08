@@ -40,7 +40,7 @@ const {
 const { drawArrow } = require('./redline_hud_nav');
 const { metres } = require('./redline_nav');
 const { buildStockBackdrop, decodeImage } = require('./image_decode');
-const { COVER_SIDE, paginateTitle, resolveRightWidgetPage } = require('./media_tracker');
+const { COVER_SIDE, computeTitleMarquee, resolveRightWidgetPage } = require('./media_tracker');
 const { computeIceBatteryCharge } = require('./signals');
 const { LayoutStore, resolveWidgetRect } = require('./layout_config');
 
@@ -269,6 +269,9 @@ const HUD_NAV_BASE = { x: 412, y: 140, w: HUD_NAV_W, h: HUD_NAV_H };
 const MAP_SPEED_RECT = { x: 16, y: 325, w: 204, h: 84 };
 const MAP_LEFT_RECT = { x: 186, y: 380, w: 182, h: 68 };
 const MAP_RIGHT_RECT = { x: 680, y: 374, w: 228, h: 74 };
+// Slot 0x100 (1088x480) Pure Native mode navigation cards (centered at x=544, contend: false)
+const MAP_TURN_CARD_BASE = { x: 354, y: 12, w: 380, h: 90 };
+const MAP_ETA_PILL_BASE = { x: 364, y: 422, w: 360, h: 44 };
 
 const CLUSTER_LAYER_NAMES = ['below_speed', 'gear_d', 'brake_rail', 'corner_left', 'corner_right'];
 const PANEL_ALL_LAYERS = [
@@ -276,6 +279,7 @@ const PANEL_ALL_LAYERS = [
     'hv_soc_gauge', 'right_widget', 'speed', 'guidance_turn_card', 'eta_pill',
 ];
 const MAP_LAYER_NAMES = ['map_speed', 'map_left', 'map_right'];
+const MAP_NAV_LAYER_NAMES = ['map_turn_card', 'map_eta_pill'];
 
 const COL = {
     clear: [0, 0, 0, 0],
@@ -440,34 +444,23 @@ function drawTextOutline(cv, str, x, y, size, color, opts) {
 }
 
 /**
- * Razor-sharp OEM text over darkened media vignette: clean 1px drop shadow instead of heavy ±2px
- * 8-way outline so fine BMW glyphs and complex CJK Kanji/Hanzi stay crisp and un-choked.
+ * Uniform, subtle OEM text shadow for BC cards: consistent weight across all standard sizes (14..42px)
+ * so 24px fields (TRIP AVG, EFFICIENCY, 12V AUX) match 28px fields (GEARBOX, TRIP DIST, FUEL RANGE).
  */
 function drawTextBoldShadow(cv, str, x, y, size, color, opts) {
     const o = Object.assign({ literal: true }, opts || {});
-    const large = size >= 26;
-    const shFar = [0, 2, 6, large ? 190 : 165];
-    const shNear = [0, 2, 6, large ? 245 : 235];
-    if (large) {
-        cv.text(str, x + 3, y + 4, size, shFar, o);
-        cv.text(str, x + 2, y + 3, size, shNear, o);
-        cv.text(str, x + 1, y + 2, size, shNear, o);
-        cv.text(str, x - 2, y, size, COL.outline, o);
-        cv.text(str, x + 2, y, size, COL.outline, o);
-        cv.text(str, x, y - 2, size, COL.outline, o);
-        cv.text(str, x, y + 2, size, COL.outline, o);
-    } else {
-        cv.text(str, x + 2, y + 3, size, shFar, o);
-        cv.text(str, x + 1, y + 2, size, shNear, o);
-        cv.text(str, x - 1, y, size, COL.outline, o);
-        cv.text(str, x + 1, y, size, COL.outline, o);
-        cv.text(str, x, y - 1, size, COL.outline, o);
-        cv.text(str, x, y + 1, size, COL.outline, o);
+    const shFar = [0, 2, 6, 115];
+    const shNear = [0, 2, 6, 165];
+    const shHalo = [0, 2, 6, 130];
+    if (size >= 52) {
+        cv.text(str, x + 2, y + 3, size, [0, 2, 6, 105], o);
     }
-    cv.text(str, x - 1, y - 1, size, COL.outline, o);
-    cv.text(str, x + 1, y - 1, size, COL.outline, o);
-    cv.text(str, x - 1, y + 1, size, COL.outline, o);
-    cv.text(str, x + 1, y + 1, size, COL.outline, o);
+    cv.text(str, x + 2, y + 2, size, shFar, o);
+    cv.text(str, x + 1, y + 1, size, shNear, o);
+    cv.text(str, x - 1, y, size, shHalo, o);
+    cv.text(str, x + 1, y, size, shHalo, o);
+    cv.text(str, x, y - 1, size, shHalo, o);
+    cv.text(str, x, y + 1, size, shHalo, o);
     return cv.text(str, x, y, size, color, o);
 }
 
@@ -797,6 +790,12 @@ class OverlayRenderer {
         this.confDir = o.confDir || process.env.CLUSTER_RENDER_CONF_DIR || DEFAULT_CONF_DIR;
         this.crStatusPath = o.crStatusPath || process.env.CLUSTER_RENDER_STATUS_PATH || DEFAULT_CR_STATUS;
         this.wazeStatusPath = o.wazeStatusPath || process.env.WAZE_STATUS_PATH || DEFAULT_WAZE_STATUS;
+        this.nativeZoomPath = o.nativeZoomPath || process.env.COCKPIT_NATIVE_ZOOM_PATH ||
+            (fs.existsSync('/dev/shm') ? '/dev/shm/cockpit-native-zoom' : '/tmp/cockpit-native-zoom');
+        this.nativeMapZoomPct = 140;
+        this._writtenNativeZoom = null;
+        this.mediaMarqueeActive = false;
+        this._marqueeCv = null;
         this.ClusterRenderCtor = o.ClusterRender || ClusterRender;
         this.layoutStore = new LayoutStore(o.layoutPath);
         this.isBench = Boolean(o.allowPanel || process.env.COCKPIT_PLUS_BENCH === '1' || process.env.CLUSTER_METRICS_BENCH === '1');
@@ -882,6 +881,20 @@ class OverlayRenderer {
             src_h: srcH,
             shown: 1,
         };
+    }
+
+    _syncNativeMapZoom(rawVal) {
+        const parsed = Math.round(Number(rawVal));
+        const pct = (isFinite(parsed) && parsed >= 100 && parsed <= 150) ? parsed : 140;
+        this.nativeMapZoomPct = pct;
+        if (this._writtenNativeZoom === pct || !this.nativeZoomPath) return;
+        this._writtenNativeZoom = pct;
+        try {
+            const tmpPath = this.nativeZoomPath + '.tmp';
+            fs.writeFileSync(tmpPath, String(pct) + '\n', 'utf8');
+            try { fs.chmodSync(tmpPath, 0o644); } catch (e) { /* windows / non-posix */ }
+            fs.renameSync(tmpPath, this.nativeZoomPath);
+        } catch (e) { /* non-fatal on read-only / Windows test paths */ }
     }
 
     _syncMapHost(mode, featherMode, standbyCenter, panelAllowed, customFeatherPx, featherAlphaOpt) {
@@ -1220,6 +1233,7 @@ class OverlayRenderer {
         }
         const wantHostMode = (panelAllowed && !isOuterOnlyMode) ? rawMapMode : 'native';
         this._syncMapHost(wantHostMode, s.mapBezelFeather || 'standard', false, panelAllowed && !isOuterOnlyMode, s.mapBezelFeatherCustomPx, s.mapBezelFeatherAlpha);
+        this._syncNativeMapZoom(s.nativeMapZoom);
 
         let hudYieldedToNav = false;
         let hudYieldReason = '';
@@ -1270,11 +1284,13 @@ class OverlayRenderer {
         const hvSocGaugeEnabled = !safeMinimal && s.hvSocGauge !== false;
         const cabinTempEnabled = !safeMinimal && s.cabinTempDisplay !== false;
         const speedMode = s.clusterSpeedOverlay;
+        const wazeStatusPresent = Boolean(this.wazeStatus);
         const fullviewMapLive = this.hostModeActive === 'fullview_dials' && (
-            !this.cr ||
-            this.hostingState === 'live' ||
-            this.mapHostedInto === 'panel' ||
-            (wazeOn && this.hostingState !== 'waiting' && this.hostingState !== 'stopped')
+            !this.cr
+                ? (!wazeStatusPresent || wazeOn)
+                : (wazeStatusPresent
+                    ? (wazeOn && this.hostingState !== 'waiting' && this.hostingState !== 'stopped')
+                    : (this.hostingState === 'live'))
         );
         const autoSpeedEligible = fullviewMapLive;
         const speedSettingOn = isPureNativeMode ? false
@@ -1487,8 +1503,10 @@ class OverlayRenderer {
                 activeGuide = Object.assign({}, rawGuideObj, { dist: dTxt, unit: uTxt });
             }
         }
+        const allowNativeMapNav = Boolean(!panelAllowed && wantCluster && isPureNativeMode && !phoneCallYield);
+        const allowClusterNavCards = Boolean(panelAllowed || allowNativeMapNav);
         let turnCardGuide = null;
-        if (!routeOn || !clusterTurnCardEnabled || !panelAllowed) {
+        if (!routeOn || !clusterTurnCardEnabled || !allowClusterNavCards) {
             this._turnCardHold = null;
         } else if (activeGuide && (turnAlwaysOn || (turnDistMeters !== null && turnDistMeters <= turnTriggerM))) {
             this._turnCardHold = { untilMs: now + turnHoldMs, guide: activeGuide };
@@ -1500,9 +1518,13 @@ class OverlayRenderer {
         }
 
         const showClusterSpeed = Boolean(panelAllowed && clusterSpeedEnabled);
-        const showClusterTurnCard = Boolean(panelAllowed && clusterTurnCardEnabled && turnCardGuide);
+        const showPanelTurnCard = Boolean(panelAllowed && clusterTurnCardEnabled && turnCardGuide);
         const clusterEtaObj = (routeOn && hn && hn.eta && (hn.eta.text || typeof hn.eta.remainMeters === 'number')) ? hn.eta : null;
-        const showClusterEtaPill = Boolean(panelAllowed && clusterEtaEnabled && clusterEtaObj);
+        const showPanelEtaPill = Boolean(panelAllowed && clusterEtaEnabled && clusterEtaObj);
+        const showNativeMapTurnCard = Boolean(allowNativeMapNav && clusterTurnCardEnabled && turnCardGuide);
+        const showNativeMapEtaPill = Boolean(allowNativeMapNav && clusterEtaEnabled && clusterEtaObj);
+        const showClusterTurnCard = Boolean(showPanelTurnCard || showNativeMapTurnCard);
+        const showClusterEtaPill = Boolean(showPanelEtaPill || showNativeMapEtaPill);
         const showHudMain = Boolean(
             showHud && (
                 hudLine1 !== 'off' ||
@@ -1520,7 +1542,8 @@ class OverlayRenderer {
             panelAllowed, phoneCallYield, hudCallYield,
             showHud, showHudMain, showOwnHudNav, showHudRoad, showHudHeadway, hudHeadwayMode,
             showHvSocGauge, showCabinTemp,
-            showClusterSpeed, showClusterTurnCard, showClusterEtaPill, turnDistMeters,
+            showClusterSpeed, showClusterTurnCard, showClusterEtaPill, showNativeMapTurnCard, showNativeMapEtaPill,
+            nativeMapZoomPct: this.nativeMapZoomPct, turnDistMeters,
             hostModeActive: this.hostModeActive,
             userMapMode: this.userMapMode,
             isNativeMapMode,
@@ -1637,7 +1660,7 @@ class OverlayRenderer {
             this.lastSummary.speedGpuText = Boolean(this._speedGpu && this._speedGpu.visible);
 
             // 1a3. Top-Center 5AU Pocket iOS Turn Card (strictly inside top black bar y=12..96 or y=12..107 over ///M; never overlaps map y>=108)
-            if (showClusterTurnCard) {
+            if (showPanelTurnCard) {
                 const tcNx = clamp(Number(s.turnCardNudgeX) || 0, -520, 520);
                 const tcNy = clamp(Number(s.turnCardNudgeY) || 0, -12, 500);
                 const tcCustom = Boolean(layoutState && layoutState.customKeys && layoutState.customKeys.guidance_turn_card);
@@ -1677,7 +1700,7 @@ class OverlayRenderer {
             }
 
             // 1a5. Bottom-Center iOS Arrival ETA Capsule (760..1160, 628..674 by default; scalable with GEAR_WIN guard)
-            if (showClusterEtaPill) {
+            if (showPanelEtaPill) {
                 const epNx = clamp(Number(s.etaPillNudgeX) || 0, -520, 520);
                 const epNy = clamp(Number(s.etaPillNudgeY) || 0, -560, 60);
                 const epCustom = Boolean(layoutState && layoutState.customKeys && layoutState.customKeys.eta_pill);
@@ -1869,14 +1892,16 @@ class OverlayRenderer {
                 } else if (rightWidgetPage === 'media') {
                     const remKey = media && typeof media.remainSec === 'number' ? Math.ceil(media.remainSec) : -1;
                     const totKey = media && typeof media.totalSec === 'number' ? Math.floor(media.totalSec) : -1;
-                    const tElapsed = media ? Math.max(0, now - (media.trackSinceMs || 0)) : 0;
+                    const tElapsed = media ? Math.max(0, now - (media.titleSinceMs || media.trackSinceMs || 0)) : 0;
                     const titleInfo = (media && media.active && media.title)
-                        ? paginateTitle(lRw.cv, media.title, 392, [38, 35, 32], 32, tElapsed)
+                        ? computeTitleMarquee(lRw.cv, media.title, 392, [38, 35, 32], 32, tElapsed)
                         : null;
+                    this.mediaMarqueeActive = Boolean(titleInfo && titleInfo.scrolling && media.playing !== false);
+                    const offKey = titleInfo ? (titleInfo.scrolling ? Math.round(titleInfo.offsetPx / 2) : 0) : 0;
                     const rwKey = 'M|' + getLanguage() + '|' + rwRect.x + ',' + rwRect.y + '|' + (showMediaBackdrop ? 1 : 0) + '|' + (media
                         ? [media.active ? 1 : 0, media.playing ? 1 : 0, media.title, media.artist, media.coverRev,
                             media.cover && media.cover.id ? media.cover.id : '',
-                            titleInfo ? titleInfo.page : 0, remKey, totKey].join('|')
+                            offKey, remKey, totKey].join('|')
                         : 'none');
                     if (rwKey !== this.lastRightWidgetKey || !lRw.prevBuf) {
                         this._paintRightMedia(lRw.cv, media, titleInfo, rwRect.x, rwRect.y, showMediaBackdrop);
@@ -1884,6 +1909,7 @@ class OverlayRenderer {
                     }
                     this._lastMediaCtx = { rwRect, showMediaBackdrop, page: rightWidgetPage, panelAllowed: true };
                 } else if (rightWidgetPage === 'tpms') {
+                    this.mediaMarqueeActive = false;
                     const tp = (rawAlert && rawAlert.previewTpms) || t.tpms || {};
                     const cKey = ['FL', 'FR', 'RL', 'RR'].map((c) => {
                         const it = tp[c];
@@ -1904,6 +1930,7 @@ class OverlayRenderer {
                         this.lastRightWidgetKey = rwKey;
                     }
                 } else {
+                    this.mediaMarqueeActive = false;
                     const tripAvgL100 = (typeof t.bcFuelLPer100km === 'number' && isFinite(t.bcFuelLPer100km) && t.bcFuelLPer100km > 0)
                         ? t.bcFuelLPer100km
                         : (eff && typeof eff.tripAvgFuelL100 === 'number' && isFinite(eff.tripAvgFuelL100) && eff.tripAvgFuelL100 > 0
@@ -1926,9 +1953,11 @@ class OverlayRenderer {
                 this._setVisible('right_widget', true);
                 this._upload('right_widget');
             } else {
+                this.mediaMarqueeActive = false;
                 this._setVisible('right_widget', false);
             }
         } else {
+            this.mediaMarqueeActive = false;
             PANEL_ALL_LAYERS.forEach((n) => this._setVisible(n, false));
             this._setSpeedGpuVisible(false);
             if (this._lastSpeedCtx) this._lastSpeedCtx.show = false;
@@ -2077,6 +2106,53 @@ class OverlayRenderer {
             }
         } else {
             MAP_LAYER_NAMES.forEach((n) => this._setVisible(n, false));
+        }
+
+        // 3b. PURE NATIVE MODE (0x100, 1088x480, contend: false) TURN CARD & ETA PILL
+        if (showNativeMapTurnCard) {
+            const tcNx = clamp(Number(s.turnCardNudgeX) || 0, -520, 520);
+            const tcNy = clamp(Number(s.turnCardNudgeY) || 0, -18, 500);
+            const tcW = Math.min(1080, Math.round(MAP_TURN_CARD_BASE.w * turnCardScale));
+            const tcH = Math.min(220, Math.round(MAP_TURN_CARD_BASE.h * turnCardScale));
+            const tcX = clamp(544 - Math.round(tcW / 2) + cx + tcNx, 4, 1084 - tcW);
+            const tcY = clamp(MAP_TURN_CARD_BASE.y + cy + tcNy, 0, 480 - tcH);
+            const lMtc = this._ensureOrLocal('map_turn_card', {
+                target: 'map', klass: 'overlay', contend: false,
+                x: tcX, y: tcY, w: tcW, h: tcH, visible: true, z: 22,
+            });
+            const mtk = [hudNavKey(turnCardGuide), turnCardPlate, turnCardAlign, turnCardTextOffsetX, tcW + 'x' + tcH, getLanguage()].join('|');
+            if (mtk !== lMtc._renderedKey || (this.cr && !lMtc.prevBuf)) {
+                this._paintClusterTurnCard(lMtc.cv, turnCardGuide, units, turnCardPlate, turnCardScale, turnCardAlign, turnCardTextOffsetX);
+                lMtc._renderedKey = mtk;
+            }
+            this._setVisible('map_turn_card', true);
+            this._upload('map_turn_card');
+        } else {
+            this._setVisible('map_turn_card', false);
+        }
+
+        if (showNativeMapEtaPill) {
+            const epNx = clamp(Number(s.etaPillNudgeX) || 0, -520, 520);
+            const epNy = clamp(Number(s.etaPillNudgeY) || 0, -560, 60);
+            const epW = Math.min(1080, Math.round(MAP_ETA_PILL_BASE.w * etaPillScale));
+            const epH = Math.min(120, Math.round(MAP_ETA_PILL_BASE.h * etaPillScale));
+            const epX = clamp(544 - Math.round(epW / 2) + cx + epNx, 4, 1084 - epW);
+            const epY = clamp(MAP_ETA_PILL_BASE.y - Math.round((epH - MAP_ETA_PILL_BASE.h) / 2) + cy + epNy, 0, 480 - epH);
+            const lMep = this._ensureOrLocal('map_eta_pill', {
+                target: 'map', klass: 'overlay', contend: false,
+                x: epX, y: epY, w: epW, h: epH, visible: true, z: 21,
+            });
+            const remMinKey = typeof clusterEtaObj.remainSec === 'number' ? Math.round(clusterEtaObj.remainSec / 60) : -1;
+            const remKmKey = typeof clusterEtaObj.remainMeters === 'number' ? Math.round(clusterEtaObj.remainMeters / 100) : -1;
+            const mepk = [clusterEtaObj.text || '', remMinKey, remKmKey, units.distUnit, etaPillPlate, epW, epH, getLanguage()].join('|');
+            if (mepk !== lMep._renderedKey || (this.cr && !lMep.prevBuf)) {
+                this._paintClusterEtaPill(lMep.cv, clusterEtaObj, units, etaPillPlate, etaPillScale);
+                lMep._renderedKey = mepk;
+            }
+            this._setVisible('map_eta_pill', true);
+            this._upload('map_eta_pill');
+        } else {
+            this._setVisible('map_eta_pill', false);
         }
     }
 
@@ -2320,6 +2396,80 @@ class OverlayRenderer {
      *   - Track title (38 -> 35 -> 32px bold) + artist (31 -> 28 -> 25px) below artwork
      *   - Compact right-aligned remaining/PAUSED time (22px) above a '/' forward-slash cyan progress bar (356x12)
      */
+    _drawMarqueeTitle(cv, tInfo, centerX, baselineY, maxW) {
+        if (!tInfo || !tInfo.text) return;
+        if (!tInfo.scrolling) {
+            drawTextBoldShadow(cv, tInfo.text, centerX, baselineY, tInfo.size, COL.white, { font: 'bold', align: 'center' });
+            return;
+        }
+        const stripW = maxW + 8;
+        const stripH = 56;
+        if (!this._marqueeCv || this._marqueeCv.w !== stripW || this._marqueeCv.h !== stripH) {
+            this._marqueeCv = new Canvas(stripW, stripH);
+        }
+        const strip = this._marqueeCv;
+        strip.clear(COL.clear);
+        const stripBaseY = 42;
+        drawTextBoldShadow(strip, tInfo.text, 4 - tInfo.offsetPx, stripBaseY, tInfo.size, COL.white, { font: 'bold', align: 'left' });
+
+        // Soft 14px horizontal alpha fade on clipped edges
+        const fadeW = 14;
+        const fadeLeft = tInfo.offsetPx > 2;
+        const fadeRight = tInfo.offsetPx < (tInfo.overflow - 2);
+        const sd = strip.d;
+        if (fadeLeft || fadeRight) {
+            for (let y = 0; y < stripH; y++) {
+                const rowOff = y * stripW * 4;
+                if (fadeLeft) {
+                    for (let x = 0; x < fadeW; x++) {
+                        const aIdx = rowOff + x * 4 + 3;
+                        if (sd[aIdx] > 0) sd[aIdx] = Math.round(sd[aIdx] * (x / fadeW));
+                    }
+                }
+                if (fadeRight) {
+                    for (let x = stripW - fadeW; x < stripW; x++) {
+                        const aIdx = rowOff + x * 4 + 3;
+                        if (sd[aIdx] > 0) sd[aIdx] = Math.round(sd[aIdx] * ((stripW - 1 - x) / fadeW));
+                    }
+                }
+            }
+        }
+
+        const dstX0 = centerX - Math.round(stripW / 2);
+        const dstY0 = baselineY - stripBaseY;
+        const dd = cv.d;
+        for (let y = 0; y < stripH; y++) {
+            const dy = dstY0 + y;
+            if (dy < 0 || dy >= cv.h) continue;
+            const sRow = y * stripW * 4;
+            const dRow = dy * cv.w * 4;
+            for (let x = 0; x < stripW; x++) {
+                const dx = dstX0 + x;
+                if (dx < 0 || dx >= cv.w) continue;
+                const si = sRow + x * 4;
+                const sa = sd[si + 3];
+                if (sa === 0) continue;
+                const di = dRow + dx * 4;
+                if (sa === 255 || dd[di + 3] === 0) {
+                    dd[di] = sd[si];
+                    dd[di + 1] = sd[si + 1];
+                    dd[di + 2] = sd[si + 2];
+                    dd[di + 3] = sa;
+                } else {
+                    const a = sa / 255;
+                    const da = dd[di + 3] / 255;
+                    const outA = a + da * (1 - a);
+                    if (outA > 0) {
+                        dd[di] = Math.round((sd[si] * a + dd[di] * da * (1 - a)) / outA);
+                        dd[di + 1] = Math.round((sd[si + 1] * a + dd[di + 1] * da * (1 - a)) / outA);
+                        dd[di + 2] = Math.round((sd[si + 2] * a + dd[di + 2] * da * (1 - a)) / outA);
+                        dd[di + 3] = Math.round(outA * 255);
+                    }
+                }
+            }
+        }
+    }
+
     _paintRightMedia(cv, media, titleInfoPre, ox, oy, showBackdropOpt) {
         cv.clear(COL.clear);
         const showBackdrop = showBackdropOpt !== false;
@@ -2379,9 +2529,9 @@ class OverlayRenderer {
             return;
         }
 
-        const tInfo = titleInfoPre || paginateTitle(cv, media.title, 392, [38, 35, 32], 32, 0);
+        const tInfo = titleInfoPre || computeTitleMarquee(cv, media.title, 392, [38, 35, 32], 32, 0);
         if (tInfo && tInfo.text) {
-            drawMediaTxt(cv, tInfo.text, fgCx, 338, tInfo.size, COL.white, { font: 'bold', align: 'center' });
+            this._drawMarqueeTitle(cv, tInfo, fgCx, 338, 392);
         }
 
         const subRaw = media.artist || media.source || '';
@@ -2424,14 +2574,16 @@ class OverlayRenderer {
         const showMediaBackdrop = s.mediaBackdrop !== false;
         const remKey = media && typeof media.remainSec === 'number' ? Math.ceil(media.remainSec) : -1;
         const totKey = media && typeof media.totalSec === 'number' ? Math.floor(media.totalSec) : -1;
-        const tElapsed = media ? Math.max(0, now - (media.trackSinceMs || 0)) : 0;
+        const tElapsed = media ? Math.max(0, now - (media.titleSinceMs || media.trackSinceMs || 0)) : 0;
         const titleInfo = (media && media.active && media.title)
-            ? paginateTitle(lRw.cv, media.title, 392, [38, 35, 32], 32, tElapsed)
+            ? computeTitleMarquee(lRw.cv, media.title, 392, [38, 35, 32], 32, tElapsed)
             : null;
+        this.mediaMarqueeActive = Boolean(titleInfo && titleInfo.scrolling && media.playing !== false);
+        const offKey = titleInfo ? (titleInfo.scrolling ? Math.round(titleInfo.offsetPx / 2) : 0) : 0;
         const rwKey = 'M|' + getLanguage() + '|' + ctx.rwRect.x + ',' + ctx.rwRect.y + '|' + (showMediaBackdrop ? 1 : 0) + '|' + (media
             ? [media.active ? 1 : 0, media.playing ? 1 : 0, media.title, media.artist, media.coverRev,
                 media.cover && media.cover.id ? media.cover.id : '',
-                titleInfo ? titleInfo.page : 0, remKey, totKey].join('|')
+                offKey, remKey, totKey].join('|')
             : 'none');
         if (rwKey === this.lastRightWidgetKey && (!this.cr || lRw.prevBuf)) return false;
         this._paintRightMedia(lRw.cv, media, titleInfo, ctx.rwRect.x, ctx.rwRect.y, showMediaBackdrop);
@@ -2453,7 +2605,7 @@ class OverlayRenderer {
         const dScale = isMi ? 0.621371 : 1;
 
         drawTextBoldShadow(cv, tr('TRIP & POWERTRAIN'), midX, 122, 17, COL.tagGray, { font: 'bold', align: 'center' });
-        cv.fillRect(leftX, 136, rightX - leftX, 2, [0, 2, 6, 195]);
+        cv.fillRect(leftX, 136, rightX - leftX, 2, [0, 2, 6, 125]);
         cv.fillRect(leftX, 134, rightX - leftX, 2, COL.divider);
 
         const isBev = Boolean(profile && profile.vehicleType === 'bev');
