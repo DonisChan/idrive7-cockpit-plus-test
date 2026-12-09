@@ -3470,8 +3470,32 @@ class OverlayRenderer {
                 }
                 const cand = this._turnLaneCache && this._turnLaneCache.img;
                 if (cand && cand.w > 0 && cand.h > 0 && cand.rgba) {
-                    const maxLaneW = Math.min(Math.round(156 * sc), Math.round(cv.w * 0.36));
-                    const maxLaneH = Math.max(24, cv.h - Math.round(20 * hFit));
+                    // 兜底提亮：若收到的多车道 PNG 为纯黑模板图（最大亮度 < 140），自动按原始 Alpha 提亮为雪白，绝不在深色底板上隐身
+                    if (!cand._checkedBright) {
+                        cand._checkedBright = true;
+                        let maxL = 0;
+                        const sbuf = cand.rgba;
+                        const nPx = cand.w * cand.h;
+                        for (let i = 0; i < nPx; i++) {
+                            const a = sbuf[i * 4 + 3];
+                            if (a > 24) {
+                                const l = 0.299 * sbuf[i * 4] + 0.587 * sbuf[i * 4 + 1] + 0.114 * sbuf[i * 4 + 2];
+                                if (l > maxL) maxL = l;
+                            }
+                        }
+                        if (maxL < 140) {
+                            for (let i = 0; i < nPx; i++) {
+                                const a = sbuf[i * 4 + 3];
+                                if (a > 0) {
+                                    sbuf[i * 4] = 244;
+                                    sbuf[i * 4 + 1] = 248;
+                                    sbuf[i * 4 + 2] = 255;
+                                }
+                            }
+                        }
+                    }
+                    const maxLaneW = Math.min(Math.round(172 * sc), Math.round(cv.w * 0.38));
+                    const maxLaneH = Math.max(24, cv.h - Math.round(18 * hFit));
                     const ls = Math.min(maxLaneW / cand.w, maxLaneH / cand.h);
                     laneDrawW = Math.max(16, Math.round(cand.w * ls));
                     laneDrawH = Math.max(16, Math.round(cand.h * ls));
