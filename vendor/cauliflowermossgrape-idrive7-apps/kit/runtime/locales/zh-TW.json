@@ -428,5 +428,9 @@
   "No Alert Preview Active": "目前無預警預覽",
   "Tap any alert below to auto-switch Right Widget & HUD for 30s": "點擊下方任意預警，自動在右側卡片與 HUD 預覽 30 秒",
   "Dismissed via BC: ": "已透過 BC 關閉：",
-  "Showing: ": "正在預覽："
+  "Showing: ": "正在預覽：",
+  "Adjusting": "調節中",
+  "Press knob to adjust (1%-100%)": "按下旋鈕進入調節 (1%-100%)",
+  "Turn knob: Left - / Right + | Press to save": "左旋減小 / 右旋增大 · 按下或左推保存",
+  "Click to step +5% (10%-100%)": "點擊步進 +5% (10%-100%)"
 }

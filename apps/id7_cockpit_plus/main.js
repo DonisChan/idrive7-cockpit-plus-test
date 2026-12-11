@@ -11,6 +11,7 @@
 
 const mgu = require('./kit/mgu');
 const fontsMod = require('./kit/fonts');
+const { RenderClient } = require('./kit/renderd');
 const { t: tr, getLanguage, setLanguage } = require('./kit/i18n');
 const { installStockBmwFonts, getFontStatus } = require('./bmw_font');
 const { SignalHub } = require('./signals');
@@ -374,9 +375,14 @@ mgu.run({
 
         let mainVisible = true;
         let clusterVisible = false;
+        let cockpitNavVisible = false;
         let alertsVisible = false;
         let layoutPosVisible = false;
         let diagVisible = false;
+        let featherAlphaLocked = false;
+        let featherAlphaKnobLast = null;
+        let featherAlphaLastTickMs = 0;
+        let renderClient = null;
         let lastProbeActive = false;
         let lastMainUpdate = 0;
         let lastDiagUpdate = 0;
@@ -422,6 +428,88 @@ mgu.run({
             if (lastRowCache[name] === key) return;
             lastRowCache[name] = key;
             ui.cells(name, 0, { Text1stRow: r1, Text2ndRow: r2 });
+        }
+
+        function canGrabKnob() {
+            return Boolean(renderClient && renderClient.ready &&
+                (!renderClient.native || !renderClient.info || renderClient.info.controller));
+        }
+
+        function getFeatherAlpha() {
+            const n = Math.round(Number(settings.get('mapBezelFeatherAlpha')));
+            return (isFinite(n) && n >= 1 && n <= 100) ? n : 50;
+        }
+
+        function syncFeatherAlphaRow() {
+            const val = getFeatherAlpha();
+            const row1 = tr('Bezel fade opacity') + ': ' + val + '%' +
+                (featherAlphaLocked ? ('  [' + tr('Adjusting') + ']') : '');
+            const row2 = featherAlphaLocked
+                ? tr('Turn knob: Left - / Right + | Press to save')
+                : (canGrabKnob()
+                    ? tr('Press knob to adjust (1%-100%)')
+                    : tr('Click to step +5% (10%-100%)'));
+            setTwoRow('BTN_FEATHER_ALPHA', row1, row2);
+        }
+
+        function unlockFeatherAlpha() {
+            if (!featherAlphaLocked) return;
+            featherAlphaLocked = false;
+            featherAlphaKnobLast = null;
+            if (renderClient && renderClient.ready && typeof renderClient.grab === 'function') {
+                try { renderClient.grab(false); } catch (e) { /* ignore */ }
+            }
+            syncFeatherAlphaRow();
+        }
+
+        if (RenderClient && typeof RenderClient.available === 'function' && RenderClient.available()) {
+            try {
+                renderClient = new RenderClient('id7_cockpit_plus', log, { native: true });
+                renderClient.on('ready', () => {
+                    if (cockpitNavVisible) syncFeatherAlphaRow();
+                });
+                renderClient.on('close', () => {
+                    if (featherAlphaLocked) {
+                        featherAlphaLocked = false;
+                        featherAlphaKnobLast = null;
+                        if (cockpitNavVisible) syncFeatherAlphaRow();
+                    }
+                });
+                renderClient.on('ccu', (ev) => {
+                    if (!featherAlphaLocked || !ev) return;
+                    if (ev.frontRotaryEncoderPushButton === 1 || ev.frontRotaryEncoderPushButton === 2 ||
+                        ev.frontRotaryEncoderDeflection === 10 || ev.frontRotaryEncoderDeflection === 11) {
+                        unlockFeatherAlpha();
+                        return;
+                    }
+                    if (typeof ev.frontRotaryEncoderOperation === 'number') {
+                        const k = ev.frontRotaryEncoderOperation & 0xffff;
+                        if (featherAlphaKnobLast === null) {
+                            featherAlphaKnobLast = k;
+                            featherAlphaLastTickMs = Date.now();
+                            return;
+                        }
+                        const d = ((k - featherAlphaKnobLast + 32768) & 0xffff) - 32768;
+                        featherAlphaKnobLast = k;
+                        if (d !== 0) {
+                            const now = Date.now();
+                            const fast = Math.abs(d) >= 2 || (now - featherAlphaLastTickMs) < 70;
+                            featherAlphaLastTickMs = now;
+                            const delta = fast ? (Math.sign(d) * Math.max(5, Math.min(25, Math.abs(d) * 5))) : d;
+                            const cur = getFeatherAlpha();
+                            const next = Math.max(1, Math.min(100, cur + delta));
+                            if (next !== cur) {
+                                settings.set('mapBezelFeatherAlpha', next);
+                                syncFeatherAlphaRow();
+                            }
+                        }
+                    }
+                });
+                renderClient.connect();
+            } catch (e) {
+                renderClient = null;
+                log.warn('renderd init: ' + (e.message || e));
+            }
         }
 
         function syncChargingWidgetCheckbox(model, force) {
@@ -809,6 +897,7 @@ mgu.run({
             }
 
             syncChargingWidgetCheckbox(model, clusterVisible || forceUi);
+            if (cockpitNavVisible || forceUi) syncFeatherAlphaRow();
             if (alertsVisible || forceUi) syncAlertPreviewStatus(model);
             if (layoutPosVisible || forceUi) syncLayoutPosStatus();
 
@@ -860,7 +949,33 @@ mgu.run({
         });
 
         ui.onClick('BTN_COCKPIT_NAV', () => {
+            cockpitNavVisible = true;
+            syncFeatherAlphaRow();
             ui.open('COCKPIT_NAV');
+        });
+
+        ui.onClick('BTN_FEATHER_ALPHA', () => {
+            if (featherAlphaLocked) {
+                unlockFeatherAlpha();
+                return;
+            }
+            if (canGrabKnob()) {
+                featherAlphaLocked = true;
+                featherAlphaKnobLast = null;
+                featherAlphaLastTickMs = Date.now();
+                try {
+                    renderClient.grab(true);
+                } catch (e) {
+                    featherAlphaLocked = false;
+                    log.warn('grab failed: ' + (e.message || e));
+                }
+                syncFeatherAlphaRow();
+            } else {
+                const cur = getFeatherAlpha();
+                const next = cur >= 100 ? 10 : Math.min(100, Math.floor(cur / 5) * 5 + 5);
+                settings.set('mapBezelFeatherAlpha', next);
+                syncFeatherAlphaRow();
+            }
         });
 
         function openLayoutPos(targetKey) {
@@ -947,6 +1062,13 @@ mgu.run({
                 if (shown) {
                     syncChargingWidgetCheckbox(computeModel(Date.now()), true);
                 }
+            } else if (name === 'COCKPIT_NAV') {
+                cockpitNavVisible = shown;
+                if (!shown) {
+                    unlockFeatherAlpha();
+                } else {
+                    syncFeatherAlphaRow();
+                }
             } else if (name === 'ALERTS') {
                 alertsVisible = shown;
                 if (shown) syncAlertPreviewStatus(computeModel(Date.now()));
@@ -963,7 +1085,15 @@ mgu.run({
 
         tick(Date.now(), true);
 
-        ctx.stop = runtime.cleanup;
-        return runtime.cleanup;
+        const stopAll = () => {
+            unlockFeatherAlpha();
+            if (renderClient && typeof renderClient.close === 'function') {
+                try { renderClient.close(); } catch (e) { /* ignore */ }
+                renderClient = null;
+            }
+            return runtime.cleanup();
+        };
+        ctx.stop = stopAll;
+        return stopAll;
     },
 });

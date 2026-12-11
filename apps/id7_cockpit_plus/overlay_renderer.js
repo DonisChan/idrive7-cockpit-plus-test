@@ -925,7 +925,7 @@ class OverlayRenderer {
                 : (featherMode === 'wide' ? 84
                     : (featherMode === 'custom' ? clamp(Math.round(Number(customFeatherPx) || 52), 20, 160) : 52)));
         const parsedAlpha = Number(featherAlphaOpt);
-        const alphaPct = (isFinite(parsedAlpha) && parsedAlpha >= 10) ? clamp(Math.round(parsedAlpha), 10, 100) : 50;
+        const alphaPct = (isFinite(parsedAlpha) && parsedAlpha >= 1) ? clamp(Math.round(parsedAlpha), 1, 100) : 50;
         this.mapFeatherPx = featherPx;
         this.mapFeatherAlpha = alphaPct;
         this.bezelMaskMode = (maskModeNum === 1 || maskModeNum === 3)

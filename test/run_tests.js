@@ -3297,7 +3297,7 @@ function inBox(x, y, box) {
         assert.strictEqual(appSpec.id, 'id7_cockpit_plus');
         assert.strictEqual(appSpec.title, 'Cockpit+');
         assert.strictEqual(appSpec.loggingId, 'OA7C');
-        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.12');
+        assert.strictEqual(appSpec.requires && appSpec.requires['cluster-render'], '2.9.13');
         assert.strictEqual(appSpec.requires && appSpec.requires['waze-on-cluster'], '2.9.7');
         assert.strictEqual(appSpec.requires && appSpec.requires['cockpit-fullview'], '1.2.2');
         assert(!appSpec.npmFiles, 'jpeg_decoder.js must be bundled directly without npmFiles');
@@ -4533,6 +4533,60 @@ function inBox(x, y, box) {
         assert.strictEqual(mtUsb.snapshot(5200, false).source, 'USB');
         mtUsb.stop();
         fs.rmSync(tmpCovDir, { recursive: true, force: true });
+    });
+
+    await test('34. v0.9.37 menu cleanup (glass_solid turn-card only) & 1%-100% rotary feather opacity', async () => {
+        const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+        const byKey = {};
+        appJson.settings.forEach((s) => { byKey[s.key] = s; });
+
+        // 1. glass_solid kept ONLY in turnCardPlate
+        const hasSolid = (key) => Boolean(byKey[key] && Array.isArray(byKey[key].options) &&
+            byKey[key].options.some((o) => Array.isArray(o) && o[0] === 'glass_solid'));
+        assert.strictEqual(hasSolid('turnCardPlate'), true, 'turnCardPlate must keep glass_solid');
+        assert.strictEqual(hasSolid('belowSpeedPlate'), false, 'belowSpeedPlate must not expose glass_solid');
+        assert.strictEqual(hasSolid('etaPillPlate'), false, 'etaPillPlate must not expose glass_solid');
+        assert.strictEqual(hasSolid('speedPlate'), false, 'speedPlate must not expose glass_solid');
+
+        // 2. BTN_FEATHER_ALPHA tworow in COCKPIT_NAV & numeric mapBezelFeatherAlpha setting
+        const navScreen = appJson.screens.find((sc) => sc.name === 'COCKPIT_NAV');
+        assert(navScreen, 'COCKPIT_NAV screen must exist');
+        const hasBtn = navScreen.settings.some((it) => Array.isArray(it) && it[0] === 'tworow' && it[1] === 'BTN_FEATHER_ALPHA');
+        assert.strictEqual(hasBtn, true, 'COCKPIT_NAV must include BTN_FEATHER_ALPHA tworow');
+        assert.strictEqual(byKey.mapBezelFeatherAlpha.type, 'number', 'mapBezelFeatherAlpha must be numeric');
+        assert.strictEqual(byKey.mapBezelFeatherAlpha.default, 50, 'mapBezelFeatherAlpha default must be 50');
+
+        // 3. OverlayRenderer accepts 1..100 mask_alpha cleanly
+        const hostCalls = [];
+        const r = new OverlayRenderer({ allowPanel: true });
+        r.cr = {
+            host: (t, opts) => hostCalls.push(opts),
+            unhost: () => {},
+        };
+        r.ready = true;
+        r.crHostMask = true;
+        r._syncMapHost('fullview_dials', 'standard', false, true, 52, 1);
+        assert.strictEqual(r.mapFeatherAlpha, 1, '1% alpha must pass through');
+        assert.strictEqual(hostCalls[hostCalls.length - 1].mask_alpha, 1);
+        r._syncMapHost('fullview_dials', 'standard', false, true, 52, 100);
+        assert.strictEqual(r.mapFeatherAlpha, 100, '100% alpha must pass through');
+        assert.strictEqual(hostCalls[hostCalls.length - 1].mask_alpha, 100);
+        r._syncMapHost('fullview_dials', 'standard', false, true, 52, 0);
+        assert.strictEqual(r.mapFeatherAlpha, 50, '0% falls back to default 50%');
+
+        // 4. Native shader patch clamps 1.0..100.0
+        const patchSrc = fs.readFileSync(path.join(ROOT, 'native', 'fullview-patch.js'), 'utf8');
+        const matches = patchSrc.match(/u_mask_sz\.z >= 1\.0 \? u_mask_sz\.z : 50\.0, 1\.0, 100\.0/g) || [];
+        assert.strictEqual(matches.length, 2, 'Both atlas and block fragment shaders must clamp 1.0..100.0');
+
+        // 5. Locales valid JSON with new rotary opacity strings
+        ['zh-CN.json', 'zh-TW.json'].forEach((fn) => {
+            const loc = JSON.parse(fs.readFileSync(path.join(ROOT, 'vendor', 'cauliflowermossgrape-idrive7-apps', 'kit', 'runtime', 'locales', fn), 'utf8'));
+            assert(loc['Adjusting'], fn + ' missing Adjusting');
+            assert(loc['Press knob to adjust (1%-100%)'], fn + ' missing Press knob to adjust (1%-100%)');
+            assert(loc['Turn knob: Left - / Right + | Press to save'], fn + ' missing Turn knob hint');
+            assert(loc['Click to step +5% (10%-100%)'], fn + ' missing fallback click hint');
+        });
     });
 
     console.log('\nAll ' + passed + ' tests passed.');
