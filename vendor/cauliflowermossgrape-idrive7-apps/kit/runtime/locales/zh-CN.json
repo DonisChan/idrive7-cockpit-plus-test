@@ -429,8 +429,7 @@
   "Tap any alert below to auto-switch Right Widget & HUD for 30s": "点击下方任意预警，自动在右侧卡片与 HUD 预览 30 秒",
   "Dismissed via BC: ": "已通过 BC 关闭：",
   "Showing: ": "正在预览：",
-  "Adjusting": "调节中",
-  "Press knob to adjust (1%-100%)": "按下旋钮进入调节 (1%-100%)",
-  "Turn knob: Left - / Right + | Press to save": "左旋减小 / 右旋增大 · 按下或左推保存",
-  "Click to step +5% (10%-100%)": "点击步进 +5% (10%-100%)"
+  "Decrease opacity (-5%)": "减小不透明度 (-5%)",
+  "Increase opacity (+5%)": "增大不透明度 (+5%)",
+  "Use -/+ below (1%-100%) | Click to reset 50%": "点下方 -/+ 调节 (1%-100%) · 点此重置 50%"
 }

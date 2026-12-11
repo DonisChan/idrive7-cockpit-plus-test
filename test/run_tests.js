@@ -4548,11 +4548,15 @@ function inBox(x, y, box) {
         assert.strictEqual(hasSolid('etaPillPlate'), false, 'etaPillPlate must not expose glass_solid');
         assert.strictEqual(hasSolid('speedPlate'), false, 'speedPlate must not expose glass_solid');
 
-        // 2. BTN_FEATHER_ALPHA tworow in COCKPIT_NAV & numeric mapBezelFeatherAlpha setting
+        // 2. BTN_FEATHER_ALPHA tworow + inline -5%/+5% buttons in COCKPIT_NAV & numeric mapBezelFeatherAlpha setting
         const navScreen = appJson.screens.find((sc) => sc.name === 'COCKPIT_NAV');
         assert(navScreen, 'COCKPIT_NAV screen must exist');
         const hasBtn = navScreen.settings.some((it) => Array.isArray(it) && it[0] === 'tworow' && it[1] === 'BTN_FEATHER_ALPHA');
+        const hasDec = navScreen.settings.some((it) => Array.isArray(it) && it[0] === 'button' && it[1] === 'BTN_FEATHER_ALPHA_DEC');
+        const hasInc = navScreen.settings.some((it) => Array.isArray(it) && it[0] === 'button' && it[1] === 'BTN_FEATHER_ALPHA_INC');
         assert.strictEqual(hasBtn, true, 'COCKPIT_NAV must include BTN_FEATHER_ALPHA tworow');
+        assert.strictEqual(hasDec, true, 'COCKPIT_NAV must include BTN_FEATHER_ALPHA_DEC button');
+        assert.strictEqual(hasInc, true, 'COCKPIT_NAV must include BTN_FEATHER_ALPHA_INC button');
         assert.strictEqual(byKey.mapBezelFeatherAlpha.type, 'number', 'mapBezelFeatherAlpha must be numeric');
         assert.strictEqual(byKey.mapBezelFeatherAlpha.default, 50, 'mapBezelFeatherAlpha default must be 50');
 
@@ -4579,13 +4583,12 @@ function inBox(x, y, box) {
         const matches = patchSrc.match(/u_mask_sz\.z >= 1\.0 \? u_mask_sz\.z : 50\.0, 1\.0, 100\.0/g) || [];
         assert.strictEqual(matches.length, 2, 'Both atlas and block fragment shaders must clamp 1.0..100.0');
 
-        // 5. Locales valid JSON with new rotary opacity strings
+        // 5. Locales valid JSON with inline +/- opacity strings
         ['zh-CN.json', 'zh-TW.json'].forEach((fn) => {
             const loc = JSON.parse(fs.readFileSync(path.join(ROOT, 'vendor', 'cauliflowermossgrape-idrive7-apps', 'kit', 'runtime', 'locales', fn), 'utf8'));
-            assert(loc['Adjusting'], fn + ' missing Adjusting');
-            assert(loc['Press knob to adjust (1%-100%)'], fn + ' missing Press knob to adjust (1%-100%)');
-            assert(loc['Turn knob: Left - / Right + | Press to save'], fn + ' missing Turn knob hint');
-            assert(loc['Click to step +5% (10%-100%)'], fn + ' missing fallback click hint');
+            assert(loc['Decrease opacity (-5%)'], fn + ' missing Decrease opacity (-5%)');
+            assert(loc['Increase opacity (+5%)'], fn + ' missing Increase opacity (+5%)');
+            assert(loc['Use -/+ below (1%-100%) | Click to reset 50%'], fn + ' missing opacity hint');
         });
     });
 
