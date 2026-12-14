@@ -803,6 +803,103 @@ function testCarPlayShmBridgeEndToEnd() {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
+function testClusterTurnCardLanePngFloatCoords() {
+  const zlib = require('zlib');
+  const { OverlayRenderer } = require(path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript', 'overlay_renderer.js'));
+  const { Canvas } = require(path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript', 'kit', 'canvas.js'));
+
+  function makeGrayAlphaPng(w, h) {
+    const ga = Buffer.alloc(w * h * 2);
+    for (let y = 4; y < h - 4; y++) {
+      for (let x = 8; x < w - 8; x += 16) {
+        for (let dx = 0; dx < 6; dx++) {
+          const i = y * w + x + dx;
+          ga[i * 2] = 240;
+          ga[i * 2 + 1] = 255;
+        }
+      }
+    }
+    const rowBytes = w * 2;
+    const raw = Buffer.alloc(h * (1 + rowBytes));
+    for (let y = 0; y < h; y++) {
+      raw[y * (1 + rowBytes)] = 1;
+      for (let i = 0; i < rowBytes; i++) {
+        const a = i >= 2 ? ga[y * rowBytes + i - 2] : 0;
+        raw[y * (1 + rowBytes) + 1 + i] = (ga[y * rowBytes + i] - a) & 0xFF;
+      }
+    }
+    const z = zlib.deflateSync(raw, { level: 9 });
+    function crc32(buf) {
+      let c = 0xffffffff;
+      for (let i = 0; i < buf.length; i++) {
+        c ^= buf[i];
+        for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+      }
+      return (c ^ 0xffffffff) >>> 0;
+    }
+    function chunk(type, data) {
+      const b = Buffer.alloc(12 + data.length);
+      b.writeUInt32BE(data.length, 0);
+      b.write(type, 4, 4, 'ascii');
+      data.copy(b, 8);
+      b.writeUInt32BE(crc32(b.slice(4, 8 + data.length)), 8 + data.length);
+      return b;
+    }
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0);
+    ihdr.writeUInt32BE(h, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 4;
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', z),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
+  }
+
+  const r = new OverlayRenderer({});
+  const cv = new Canvas(468, 95);
+  const laneB64 = makeGrayAlphaPng(72, 24).toString('base64');
+  const guide = {
+    kind: 'turn',
+    dir: 'UTURN_LEFT',
+    dist: '410',
+    unit: 'm',
+    road: '五和大道',
+    lanePng: laneB64,
+    laneHash: 'test1234',
+    src: 'bridge',
+  };
+  r._paintClusterTurnCard(cv, guide, {}, 'glass_solid', 1.0, 'auto_fit', 0);
+
+  let rightBright = 0;
+  for (let y = 10; y < 85; y++) {
+    for (let x = 240; x < 468; x++) {
+      const o = (y * 468 + x) * 4;
+      const l = 0.299 * cv.d[o] + 0.587 * cv.d[o + 1] + 0.114 * cv.d[o + 2];
+      if (l > 120) rightBright++;
+    }
+  }
+  assert.ok(rightBright > 100, 'Multi-lane PNG must render visibly on right half (got ' + rightBright + ' px)');
+
+  // Direct float-coordinate _blitRgbaBilinear test
+  const cv2 = new Canvas(80, 40);
+  const testRgba = Buffer.alloc(16 * 8 * 4);
+  for (let i = 0; i < 16 * 8; i++) {
+    testRgba[i * 4] = 245;
+    testRgba[i * 4 + 1] = 245;
+    testRgba[i * 4 + 2] = 245;
+    testRgba[i * 4 + 3] = 255;
+  }
+  r._blitRgbaBilinear(cv2, { w: 16, h: 8, rgba: testRgba }, 10.44, 5.37, 32.7, 16.3);
+  let floatLit = 0;
+  for (let i = 0; i < 80 * 40; i++) {
+    if (cv2.d[i * 4 + 3] > 200 && cv2.d[i * 4] > 200) floatLit++;
+  }
+  assert.ok(floatLit > 200, '_blitRgbaBilinear with float coords must draw pixels (got ' + floatLit + ' px)');
+}
+
 function main() {
   const tests = [
     testBuildCockpitProfileDisablesPodsOnly,
@@ -814,7 +911,8 @@ function main() {
     testAppRequiresAndSchema2Catalog,
     testFullviewUpstreamPatcherAndExtraCatalog,
     testSimplifiedChineseLocaleAndPackage,
-    testCarPlayShmBridgeEndToEnd
+    testCarPlayShmBridgeEndToEnd,
+    testClusterTurnCardLanePngFloatCoords
   ];
   for (const fn of tests) {
     fn();

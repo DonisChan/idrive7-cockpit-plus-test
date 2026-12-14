@@ -3400,20 +3400,24 @@ class OverlayRenderer {
     }
 
     _blitRgbaBilinear(cv, img, dstX0, dstY0, dstW, dstH) {
-        if (!cv || !img || !img.rgba || img.w <= 0 || img.h <= 0 || dstW <= 0 || dstH <= 0) return;
+        const x0i = Math.round(dstX0);
+        const y0i = Math.round(dstY0);
+        const dwi = Math.round(dstW);
+        const dhi = Math.round(dstH);
+        if (!cv || !img || !img.rgba || img.w <= 0 || img.h <= 0 || dwi <= 0 || dhi <= 0) return;
         const sw = img.w, sh = img.h, sbuf = img.rgba;
         const dbuf = cv.d, cw = cv.w, ch = cv.h;
-        for (let dy = 0; dy < dstH; dy++) {
-            const py = dstY0 + dy;
+        for (let dy = 0; dy < dhi; dy++) {
+            const py = y0i + dy;
             if (py < 0 || py >= ch) continue;
-            const sy = ((dy + 0.5) * sh) / dstH - 0.5;
+            const sy = ((dy + 0.5) * sh) / dhi - 0.5;
             const y0 = clamp(Math.floor(sy), 0, sh - 1);
             const y1 = Math.min(sh - 1, y0 + 1);
             const fy = clamp(sy - y0, 0, 1);
-            for (let dx = 0; dx < dstW; dx++) {
-                const px = dstX0 + dx;
+            for (let dx = 0; dx < dwi; dx++) {
+                const px = x0i + dx;
                 if (px < 0 || px >= cw) continue;
-                const sx = ((dx + 0.5) * sw) / dstW - 0.5;
+                const sx = ((dx + 0.5) * sw) / dwi - 0.5;
                 const x0 = clamp(Math.floor(sx), 0, sw - 1);
                 const x1 = Math.min(sw - 1, x0 + 1);
                 const fx = clamp(sx - x0, 0, 1);
@@ -3537,7 +3541,7 @@ class OverlayRenderer {
 
         const minBoxW = (plateStyle === 'glass_solid' || plateStyle === 'frost_solid') ? Math.round(216 * sc) : Math.round(184 * sc);
         const boxW = alignMode === 'auto_fit'
-            ? clamp(padX * 2 + arrowSlotW + innerGap + contentTextW + laneReserveW + 8, Math.min(cv.w, minBoxW), cv.w)
+            ? Math.round(clamp(padX * 2 + arrowSlotW + innerGap + contentTextW + laneReserveW + 8, Math.min(cv.w, minBoxW), cv.w))
             : cv.w;
         const boxX = Math.round((cv.w - boxW) / 2);
 
@@ -3576,11 +3580,11 @@ class OverlayRenderer {
         const rightEdge = laneImg ? (cardRightEdge - laneReserveW) : cardRightEdge;
 
         if (laneImg) {
-            const divX = rightEdge + Math.round(laneGap * 0.42);
+            const divX = Math.round(rightEdge + laneGap * 0.42);
             const divTop = Math.round(cv.h * 0.20);
             const divH = Math.max(16, cv.h - divTop * 2);
             cv.fillRect(divX, divTop, 1, divH, COL.divider);
-            const laneX0 = cardRightEdge - laneDrawW;
+            const laneX0 = Math.round(cardRightEdge - laneDrawW);
             const laneY0 = Math.round((cv.h - laneDrawH) / 2);
             this._blitRgbaBilinear(cv, laneImg, laneX0, laneY0, laneDrawW, laneDrawH);
         }
