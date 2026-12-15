@@ -3498,9 +3498,9 @@ class OverlayRenderer {
                             }
                         }
                     }
-                    const maxLaneW = Math.min(Math.round(172 * sc), Math.round(cv.w * 0.38));
-                    const maxLaneH = Math.max(24, cv.h - Math.round(18 * hFit));
-                    const ls = Math.min(maxLaneW / cand.w, maxLaneH / cand.h);
+                    const maxLaneW = Math.min(Math.round(184 * sc), Math.round(cv.w * 0.42));
+                    const maxLaneH = Math.min(Math.round(44 * hFit), Math.max(24, cv.h - Math.round(34 * hFit)));
+                    const ls = Math.min(maxLaneW / cand.w, maxLaneH / cand.h, 2.2);
                     laneDrawW = Math.max(16, Math.round(cand.w * ls));
                     laneDrawH = Math.max(16, Math.round(cand.h * ls));
                     laneImg = cand;
