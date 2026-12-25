@@ -1,15 +1,45 @@
 {
   "id": "cockpit-fullview",
   "kind": "tool",
-  "version": "1.2.2",
+  "version": "1.2.25",
   "title": "Cockpit+ FullView Companion",
-  "description": "Configures waze-on-cluster for pure 1632x720 FullView CarPlay/AMAP/Baidu map projection alongside Cockpit+ and bridges CarPlay navigation telemetry over /dev/shm",
+  "description": "Configures waze-on-cluster for pure 1632x720 FullView CarPlay/AMAP/Baidu map projection alongside Cockpit+, and bundles the on-demand C++ CID vision daemon, Amap OEM lane injector, iOS <17.4 CarPlay /dev/shm nav bridge, phone calibration web UI & QR diagnostic log exporter",
   "author": "Hyperionism",
   "mguHmi": ["ID7"],
   "uninstallable": true,
+  "requires": {
+    "mgu-deploy": "0.7.0",
+    "cluster-render": "0.1.0",
+    "waze-on-cluster": "0.1.0"
+  },
   "files": [
     {
+      "path": "cjk_gothic.pack",
+      "mode": "0644",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "path": "bmw_font.js",
+      "mode": "0644",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
       "path": "cockpit_fullview.js",
+      "mode": "0755",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "path": "cockpit_vision_web.js",
+      "mode": "0755",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "path": "cockpit_lane_inject.js",
+      "mode": "0755",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "path": "cockpit_logs.js",
       "mode": "0755",
       "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
     },
@@ -17,23 +47,64 @@
       "path": "cockpit_nav_bridge.js",
       "mode": "0755",
       "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "path": "cockpit-cid-vision",
+      "mode": "0755",
+      "optional": true,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
     }
   ],
   "units": [
     {
-      "name": "cockpit-nav-bridge.service"
+      "name": "cockpit-cid-vision.service",
+      "from": "cockpit-cid-vision.service"
+    },
+    {
+      "name": "cockpit-lane-inject.service",
+      "from": "cockpit-lane-inject.service"
+    },
+    {
+      "name": "cockpit-logs.socket",
+      "from": "cockpit-logs.socket"
+    },
+    {
+      "name": "cockpit-logs.service",
+      "from": "cockpit-logs.service"
+    },
+    {
+      "name": "cockpit-nav-bridge.service",
+      "from": "cockpit-nav-bridge.service"
     }
   ],
   "enable": [
+    {
+      "unit": "cockpit-cid-vision.service",
+      "target": "multi-user.target"
+    },
+    {
+      "unit": "cockpit-lane-inject.service",
+      "target": "multi-user.target"
+    },
+    {
+      "unit": "cockpit-logs.socket",
+      "target": "multi-user.target"
+    },
     {
       "unit": "cockpit-nav-bridge.service",
       "target": "multi-user.target"
     }
   ],
   "recmgr": [
+    "cockpit-cid-vision",
+    "cockpit-lane-inject",
+    "cockpit-logs",
     "cockpit-nav-bridge"
   ],
   "restart": [
+    "cockpit-cid-vision.service",
+    "cockpit-lane-inject.service",
+    "cockpit-logs.socket",
     "cockpit-nav-bridge.service"
   ],
   "activate": ["node", "cockpit_fullview.js", "activate"],

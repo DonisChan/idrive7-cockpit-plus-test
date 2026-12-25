@@ -101,13 +101,18 @@ class Display {
         this.screen = canvasScreens[0] || null;
         if (!this.screen) return;
         this.ui.onVisible((name, v) => {
-            if (name === 'SETTINGS') { this._syncVisible(); if (!v) this._lost(); return; }
-            if (name !== this.screen.name) return;
+            if (name !== this.screen.name) {
+                this._syncVisible();
+                this._grab();
+                if (!v) this._lost();
+                return;
+            }
             if (v) this.barOff = 0;                   // the HMI builds the screen afresh
             if (!v) this.closeSheet();
             this._syncVisible();
+            this._grab();
         });
-        if (this.ui.onFocus) this.ui.onFocus((name) => { if (name === this.screen.name) { this._syncVisible(); this._lost(); } });
+        if (this.ui.onFocus) this.ui.onFocus((name) => { if (name === this.screen.name) { this._syncVisible(); this._grab(); this._lost(); } });
         settings.onChange((k) => {
             if (k === 'layout' || k === 'renderer') this.closeSheet();
             if (k === 'layout') { this._place(); this.lastWords = null; }
@@ -184,7 +189,7 @@ class Display {
                 this._lost();                       // (shows the HMI's bar again)
             }, 1500);
         });
-        gpu.on('ccu', (v) => { if (this.gpu !== gpu) return; if (this.onCcu && !this.own()) this.onCcu(v); else this._ccu(v); });
+        gpu.on('ccu', (v) => { if (this.gpu !== gpu || !this._shown()) return; if (this.onCcu && !this.sheet) this.onCcu(v); else this._ccu(v); });
         gpu.on('touch', (phase, x, y) => { if (this.gpu === gpu) this._touch(phase, x, y); });
         // the HMI was touched outside the tabs: shown again unless that left the screen
         gpu.on('closed', () => setTimeout(() => { if (this.gpu === gpu) this._syncVisible(); }, 700));
@@ -198,11 +203,11 @@ class Display {
         this.grabbing = !!on;
         this._grab();
     }
-    /** held: the app asked (grab), or the kit runs the screen (own) and the HMI has the controller gate */
+    /** held: the app asked (grab), or the kit runs the screen (own) while shown and the HMI has the controller gate */
     _grab() {
         if (!this.gpu) return;
         const gate = !this.gpu.native || !this.gpu.info || this.gpu.info.controller;
-        this.gpu.grab(this.grabbing || (this.own() && gate && !process.env.MGU_NO_GRAB));
+        this.gpu.grab(this.grabbing || (this.own() && this._shown() && gate && !process.env.MGU_NO_GRAB));
     }
 
     /** The kit runs the screen: mgu-render/1 with touch, full-screen layout. */
@@ -582,10 +587,21 @@ class Display {
         this.lastWords = null;              // the renderer draws the page at the new oy with the next frame
     }
 
-    /** the screen is up and not covered by an HMI popup */
+    /** True when any other RHMI screen of this app (SETTINGS, MAIN, DIAG, etc.) is currently shown over the canvas screen. */
+    _otherScreenVisible() {
+        if (this.ui.isVisible('SETTINGS')) return true;
+        const screens = (this.spec && this.spec.screens) || [];
+        for (let i = 0; i < screens.length; i++) {
+            const nm = screens[i] && screens[i].name;
+            if (nm && nm !== this.screen.name && this.ui.isVisible(nm)) return true;
+        }
+        return false;
+    }
+
+    /** the screen is up and not covered by an HMI popup or another app screen */
     _shown() {
-        // the HMI's settings screen over ours (no drawn settings: another renderer, software): it shows, not our picture
-        return this.ui.isVisible(this.screen.name) && !this.ui.isVisible('SETTINGS') && (!this.ui.hasFocus || this.ui.hasFocus(this.screen.name));
+        // another RHMI screen over ours (SETTINGS, MAIN, DIAG, etc.): it shows, not our GPU picture
+        return this.ui.isVisible(this.screen.name) && !this._otherScreenVisible() && (!this.ui.hasFocus || this.ui.hasFocus(this.screen.name));
     }
 
     _syncVisible() {
@@ -787,9 +803,9 @@ class Display {
         const hx = HMI.left - pl.x;
         const end = G.header(c, Object.assign({}, t, { bg: HMI.headBg }), hx, 0, HMI.status.x - pl.x - hx, FULL.headH,
             this.screen.title || this.spec.title, tb.tabs, tb.sel, tb.badges, true, true);
-        // the HMI's own title is in the strip under the header: a narrower header (a sheet: no tabs) stays
-        // as wide as the app's widest, so none of that title shows beside it
-        if (!this.sheet) this.headMax = Math.max(this.headMax || 0, end);
+        // the HMI's own title is in the strip under the header: keep the opaque mask wide enough (>=720px)
+        // to cover localized titles (e.g. Chinese) while keeping the center chevron (~1120) and status strip (>=1340) clear
+        if (!this.sheet) this.headMax = Math.max(this.headMax || 0, end, 720);
         const sx = this.headEnd = Math.min(HMI.status.x - pl.x, Math.ceil(Math.max(end, this.headMax || 0)));
         if (sx > end) { c.fillRect(end, 0, sx - end, FULL.headH - 2, HMI.headBg); c.fillRect(end, FULL.headH - 2, sx - end, 2, G.withAlpha('#ffffff', 0.22)); }
         // the tab the controller is on (the kit holds it: Display._ccu)

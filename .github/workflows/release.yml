@@ -37,7 +37,6 @@ jobs:
         run: |
           VER=$(node -e "console.log(require('./apps/id7_cockpit_plus/app.json').version)")
           IDRIVE_SHA=$(node -e "console.log(require('./native/fullview-patch.js').UPSTREAM_PINS.idriveAppsCommit)")
-          MGU_STORE_SHA=$(node -e "console.log(require('./native/fullview-patch.js').UPSTREAM_PINS.mguStoreCommit)")
           INPUT_TAG="${{ github.event.inputs.tag }}"
           if [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
@@ -49,7 +48,6 @@ jobs:
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "idrive_sha=$IDRIVE_SHA" >> "$GITHUB_OUTPUT"
-          echo "mgu_store_sha=$MGU_STORE_SHA" >> "$GITHUB_OUTPUT"
           echo "Release version=$VER tag=$TAG repo=${{ github.repository }}"
 
       - name: Stamp repository link & build stub-SDK test bundle
@@ -70,25 +68,22 @@ jobs:
           node test/run_tests.js
           node test/fullview_companion_test.js
 
-      - name: Fetch, patch & build open-source native MGU components (cluster-render, waze-on-cluster, mgu-render)
+      - name: Set up Rust toolchain (for waze-on-cluster daemon tests)
+        run: |
+          rustup toolchain install 1.90.0 --profile minimal --component clippy
+
+      - name: Fetch, patch & build open-source native MGU components (cluster-render, waze-on-cluster, robertn_waze_cluster)
         run: |
           rm -rf /tmp/up && mkdir -p /tmp/up
           git clone -q https://github.com/robertnisipeanu/idrive-apps.git /tmp/up/idrive-apps
           git -C /tmp/up/idrive-apps checkout -q -B main "${{ steps.meta.outputs.idrive_sha }}"
           git -C /tmp/up/idrive-apps tag --no-merged HEAD | xargs -r git -C /tmp/up/idrive-apps tag -d
 
-          git clone -q https://github.com/robertnisipeanu/mgu-store.git /tmp/up/mgu-store
-          git -C /tmp/up/mgu-store checkout -q -B main "${{ steps.meta.outputs.mgu_store_sha }}"
-          for t in $(git -C /tmp/up/mgu-store tag); do
-            git -C /tmp/up/mgu-store merge-base --is-ancestor "$t" HEAD 2>/dev/null || git -C /tmp/up/mgu-store tag -d "$t" >/dev/null
-          done
-
-          node native/fullview-patch.js --idrive-apps /tmp/up/idrive-apps --mgu-store /tmp/up/mgu-store
+          node native/fullview-patch.js --idrive-apps /tmp/up/idrive-apps
 
           git -C /tmp/up/idrive-apps -c user.name="ci" -c user.email="ci@local" commit -q -am "Apply Cockpit+ FullView 1632x720 patch"
-          git -C /tmp/up/mgu-store -c user.name="ci" -c user.email="ci@local" commit -q --allow-empty -am "Prepare mgu-render release"
 
-          # Verify C++ & patch unit tests after applying FullView patches
+          # Verify C++, Node & Rust daemon tests after applying FullView patches
           make -C /tmp/up/idrive-apps/native/cluster-render test
           make -C /tmp/up/idrive-apps/native/waze-on-cluster test
 
@@ -102,28 +97,26 @@ jobs:
             sleep 5
           done
 
-          MGU_RENDER_OK=0
-          for attempt in 1 2 3; do
-            if (cd /tmp/up/mgu-store && node release/release.js build mgu-render); then
-              MGU_RENDER_OK=1
-              break
-            fi
-            echo "::warning::Optional mgu-render Docker build attempt ${attempt} failed (likely Ubuntu 18.04 apt mirror hiccup); retrying in 5s..."
-            sleep 5
-          done
-          if [ "$MGU_RENDER_OK" -eq 0 ]; then
-            echo "::warning::Skipping optional mgu-render after 3 failed attempts; core Cockpit+ FullView suite is unaffected."
-          fi
           ls -lh /tmp/up/idrive-apps/release/out
-          [ -d /tmp/up/mgu-store/release/out ] && ls -lh /tmp/up/mgu-store/release/out || true
+
+      - name: Build & test native C++ CID vision daemon (Ubuntu 18.04 MGU ABI)
+        run: |
+          docker run --rm -v "$PWD/native/cockpit-cid-vision:/src" -w /src ubuntu:18.04 bash -e -o pipefail -c "
+            apt-get update -qq
+            apt-get install -y -qq g++ make binutils >/dev/null
+            make clean all test
+            readelf -l cockpit-cid-vision | grep -F 'program interpreter: /lib/ld-linux-x86-64.so.2'
+          "
+          cp native/cockpit-cid-vision/cockpit-cid-vision tools/cockpit-fullview/files/cockpit-cid-vision
+          chmod +x tools/cockpit-fullview/files/cockpit-cid-vision
+          ls -lh tools/cockpit-fullview/files/cockpit-cid-vision
 
       - name: Build unified no-SDK release packages & Schema 2 catalog
+        env:
+          REQUIRE_NATIVE_VISION: "1"
         run: |
           rm -rf dist/
           EXTRA_CATS="/tmp/up/idrive-apps/release/out/catalog.json"
-          if [ -f "/tmp/up/mgu-store/release/out/catalog.json" ]; then
-            EXTRA_CATS="${EXTRA_CATS},/tmp/up/mgu-store/release/out/catalog.json"
-          fi
           node release/build_catalog.js \
             --repo "${{ github.repository }}" \
             --tag "${{ steps.meta.outputs.tag }}" \
@@ -140,9 +133,17 @@ jobs:
           ASSETS=(dist/*.tgz dist/*.png dist/mgu-store.json dist/catalog.json)
           CR_VER=$(node -e "console.log(require('./native/fullview-patch.js').UPSTREAM_PINS.clusterRenderVersion)")
           WOC_VER=$(node -e "console.log(require('./native/fullview-patch.js').UPSTREAM_PINS.wazeOnClusterVersion)")
-          NOTES="Cockpit+ v${VER} full open-source FullView 1632x720 suite for BMW iDrive 7 (cluster-render ${CR_VER} + waze-on-cluster ${WOC_VER} + robertn_waze_cluster 0.6.17 + mgu-render 0.6.26 + cockpit-fullview 1.0.0 + id7_cockpit_plus ${VER}). Zero paid components required."
+          WOC_APP_VER=$(node -e "console.log(require('./native/fullview-patch.js').UPSTREAM_PINS.robertnWazeAppVersion)")
+          CFV_VER=$(node -e "console.log(require('./tools/cockpit-fullview/component.json').version)")
+          NOTES="Cockpit+ v${VER} full open-source FullView 1632x720 suite for BMW iDrive 7 (cluster-render ${CR_VER} + waze-on-cluster ${WOC_VER} + robertn_waze_cluster ${WOC_APP_VER} + cockpit-fullview ${CFV_VER} + id7_cockpit_plus ${VER}). Zero paid components required."
+          if [[ -f "docs/releases/v${VER}.md" ]]; then
+            NOTES=$(printf '%s\n\n%s' "$(cat "docs/releases/v${VER}.md")" "$NOTES")
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            if [[ -f "docs/releases/v${VER}.md" ]]; then
+              gh release edit "$TAG" --notes "$NOTES"
+            fi
           else
             gh release create "$TAG" "${ASSETS[@]}" --title "Cockpit+ v${VER} (FullView Stack)" --notes "$NOTES"
           fi

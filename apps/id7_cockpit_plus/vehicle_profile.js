@@ -18,8 +18,11 @@ function coldRevCeilingRpm(oilTempC, coldOilThresholdC) {
     return Math.round((4500 + (oilTempC - 60) / Math.max(1, thresh - 60) * 1000) / 100) * 100;
 }
 
-function detectAnomaly(telemetry, units, state, nowMs) {
+function detectAnomaly(telemetry, units, state, nowMs, settings) {
     const t = telemetry || {};
+    const s = settings || {};
+    const gbxWarnC = clamp(Math.round(Number(s.gearboxWarnC !== undefined && s.gearboxWarnC !== '' ? s.gearboxWarnC : 105) || 105), 85, 140);
+    const gbxCritC = gbxWarnC + 10;
     const fmtTemp = (c) => {
         if (typeof c !== 'number' || !isFinite(c)) return '--';
         return (units && units.tempUnit === 'F') ? (Math.round(c * 9 / 5 + 32) + '\u00B0F') : (Math.round(c) + '\u00B0C');
@@ -86,10 +89,10 @@ function detectAnomaly(telemetry, units, state, nowMs) {
         if (worstTpms) return worstTpms;
     }
 
-    // 2. ZF 8HP Gearbox over-temperature (> 105°C / 221°F)
-    if (typeof t.gearboxOilC === 'number' && isFinite(t.gearboxOilC) && t.gearboxOilC >= 105) {
-        const gCrit = t.gearboxOilC >= 115;
-        const limTxt = (units && units.tempUnit === 'F') ? (gCrit ? '239\u00B0F' : '221\u00B0F') : (gCrit ? '115\u00B0C' : '105\u00B0C');
+    // 2. ZF 8HP Gearbox over-temperature (default >= 105°C amber / >= 115°C red, customizable)
+    if (typeof t.gearboxOilC === 'number' && isFinite(t.gearboxOilC) && t.gearboxOilC >= gbxWarnC) {
+        const gCrit = t.gearboxOilC >= gbxCritC;
+        const limTxt = fmtTemp(gCrit ? gbxCritC : gbxWarnC);
         return {
             id: 'gbox',
             severity: gCrit ? 'red' : 'amber',
@@ -122,24 +125,73 @@ function detectAnomaly(telemetry, units, state, nowMs) {
         state._soc12LowSince = 0;
     }
 
-    // 4. 12V Auxiliary battery low voltage (< 12.1 V sustained >= 5s)
-    if (typeof t.v12 === 'number' && isFinite(t.v12) && t.v12 > 5 && t.v12 < 12.1) {
-        if (!state._v12LowSince) state._v12LowSince = nowMs;
-        if (nowMs - state._v12LowSince >= 5000) {
-            const vCrit = t.v12 < 11.7;
-            return {
-                id: 'v12',
-                severity: vCrit ? 'red' : 'amber',
-                label: '12V ' + t.v12.toFixed(1) + 'V',
-                hudText: vCrit ? '12V Battery Critical' : '12V Battery Low',
-                title: vCrit ? '12V VOLTAGE CRITICAL' : '12V BATTERY LOW',
-                heroVal: t.v12.toFixed(1) + ' V',
-                detail: '12V Aux Voltage < ' + (vCrit ? '11.7 V' : '12.1 V'),
-                advice: vCrit ? 'Check charging system / battery' : 'Drive or charge to replenish 12V',
-            };
-        }
-    } else {
+    // 4. 12V Auxiliary battery low voltage (< 12.1 V)
+    // Guard against starter cranking sag (e.g. 10.5V cached for 10-15s between slow UDS polls) and stale/pre-sleep reads:
+    // - suppress during cranking (0 < rpm < 500), 30s after engine start, and 30s after cold boot / wake-up;
+    // - when live UDS timestamps (v12AtMs) are present, reject readings stamped before protection ends, expire stale
+    //   samples (> 65s old; slow UDS poll in signals.js is ~20s), and require >= 2 strictly monotonic samples whose
+    //   actual sample-timestamp span is >= 15s.
+    const V12_GRACE_MS = 30000;
+    const V12_STALE_MS = 65000;
+    if (!state._bootAtMs) state._bootAtMs = nowMs;
+    if (t.carLocked || t.huPowerOff) {
+        state._bootAtMs = 0;
+        state._engineStartAtMs = 0;
+        state._prevRpmRunning = false;
         state._v12LowSince = 0;
+        state._v12FirstLowAt = 0;
+        state._v12LastSampleAt = 0;
+        state._v12LowSamples = 0;
+    } else {
+        const rpm = typeof t.rpm === 'number' && isFinite(t.rpm) ? t.rpm : 0;
+        const cranking = rpm > 0 && rpm < 500;
+        const running = rpm >= 500;
+        if (running && !state._prevRpmRunning) state._engineStartAtMs = nowMs;
+        state._prevRpmRunning = running;
+
+        const hasLiveTs = typeof t.v12AtMs === 'number' && isFinite(t.v12AtMs) && t.v12AtMs > 0;
+        const inEngineStartGrace = state._engineStartAtMs > 0 && (nowMs - state._engineStartAtMs) < V12_GRACE_MS;
+        const inBootGrace = hasLiveTs && state._bootAtMs > 0 && (nowMs - state._bootAtMs) < V12_GRACE_MS;
+        const validAfterMs = Math.max(
+            state._bootAtMs > 0 ? (state._bootAtMs + V12_GRACE_MS) : 0,
+            state._engineStartAtMs > 0 ? (state._engineStartAtMs + V12_GRACE_MS) : 0
+        );
+        const sampleFresh = !hasLiveTs || (
+            t.v12AtMs >= validAfterMs &&
+            t.v12AtMs <= nowMs + 5000 &&
+            (nowMs - t.v12AtMs) <= V12_STALE_MS
+        );
+
+        if (!cranking && !inEngineStartGrace && !inBootGrace && sampleFresh &&
+            typeof t.v12 === 'number' && isFinite(t.v12) && t.v12 > 5 && t.v12 < 12.1) {
+            if (!state._v12LowSince) state._v12LowSince = nowMs;
+            if (hasLiveTs && t.v12AtMs > (state._v12LastSampleAt || 0)) {
+                if (!state._v12FirstLowAt) state._v12FirstLowAt = t.v12AtMs;
+                state._v12LastSampleAt = t.v12AtMs;
+                state._v12LowSamples = (state._v12LowSamples || 0) + 1;
+            }
+            const sustained = hasLiveTs
+                ? ((state._v12LowSamples || 0) >= 2 && state._v12FirstLowAt > 0 && (state._v12LastSampleAt - state._v12FirstLowAt >= 15000))
+                : (nowMs - state._v12LowSince >= 5000);
+            if (sustained) {
+                const vCrit = t.v12 < 11.7;
+                return {
+                    id: 'v12',
+                    severity: vCrit ? 'red' : 'amber',
+                    label: '12V ' + t.v12.toFixed(1) + 'V',
+                    hudText: vCrit ? '12V Battery Critical' : '12V Battery Low',
+                    title: vCrit ? '12V VOLTAGE CRITICAL' : '12V BATTERY LOW',
+                    heroVal: t.v12.toFixed(1) + ' V',
+                    detail: '12V Aux Voltage < ' + (vCrit ? '11.7 V' : '12.1 V'),
+                    advice: vCrit ? 'Check charging system / battery' : 'Drive or charge to replenish 12V',
+                };
+            }
+        } else {
+            state._v12LowSince = 0;
+            state._v12FirstLowAt = 0;
+            state._v12LastSampleAt = 0;
+            state._v12LowSamples = 0;
+        }
     }
 
     return null;
@@ -157,7 +209,16 @@ class VehicleProfile {
         this.seenIce = false;
         this.engineOn = false;
         this.engineOffSince = 0;
-        this._alertState = { _v12LowSince: 0, _soc12LowSince: 0 };
+        this._alertState = {
+            _bootAtMs: 0,
+            _engineStartAtMs: 0,
+            _prevRpmRunning: false,
+            _v12LowSince: 0,
+            _v12FirstLowAt: 0,
+            _v12LastSampleAt: 0,
+            _v12LowSamples: 0,
+            _soc12LowSince: 0,
+        };
     }
 
     evaluate(telemetry, settings, units, nowMs) {
@@ -253,7 +314,7 @@ class VehicleProfile {
         const coldCeilingRpm = (mode === 'gas_cold' && oilTempC !== null)
             ? coldRevCeilingRpm(oilTempC, coldOilC) : null;
 
-        const alert = s.smartAlerts !== false ? detectAnomaly(t, units, this._alertState, now) : null;
+        const alert = s.smartAlerts !== false ? detectAnomaly(t, units, this._alertState, now, s) : null;
 
         return {
             vehicleType,

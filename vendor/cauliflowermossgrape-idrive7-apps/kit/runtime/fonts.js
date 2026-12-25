@@ -107,4 +107,6 @@ function measure(f, s) {
     return measureMixed(f, f.size, s, 0);
 }
 
-module.exports = { get, measure, measureMixed, resolveGlyph };
+// The GPU transport requires immutable atlas bytes even when the software
+// renderer installs per-glyph vector hooks.
+module.exports = { get, measure, measureMixed, resolveGlyph, baked: { get, measureMixed, resolveGlyph } };

@@ -1,0 +1,16 @@
+[Unit]
+Description=Cockpit+ Amap OEM Native Lane Injector
+After=local-fs.target cockpit-cid-vision.service
+
+[Service]
+Type=simple
+User=cia_13002
+Group=cia_13002
+ExecStart=/usr/bin/node /var/opt/cockpit-fullview/current/cockpit_lane_inject.js
+Nice=10
+LimitCORE=1
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

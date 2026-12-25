@@ -80,6 +80,8 @@ class ReadOnlyDiag {
     get error() { return LINKS.get(this).error; }
     /** how often the transport said busy so far */
     get busy() { return LINKS.get(this).busy; }
+    /** true while the sleep guard is holding all UDS traffic so the car can sleep */
+    get parked() { return LINKS.get(this).parked(); }
 
     /** Has this unit stopped answering? (skipped until wake()) */
     silent(target) { return (this.misses[target] || 0) >= this.silentAfter; }
@@ -93,12 +95,22 @@ class ReadOnlyDiag {
         const d = Array.isArray(data) ? data.slice() : data;          // checked = sent: no change after the check
         try { check(target, sid, d, false); } catch (e) { return this.blocked(e); }
         if (this.silent(target)) return Promise.resolve(null);
+        const diag = LINKS.get(this);
+        if (diag.parked()) {
+            diag._held();
+            return Promise.resolve(null);
+        }
         return this.queue(async () => {
+            if (diag.parked()) {
+                diag._held();
+                return null;
+            }
             this.stats.sent++;
             const t0 = Date.now();
-            const uds = await LINKS.get(this).physical(target, sid, d, timeoutMs || 1500, accept);
+            const uds = await diag.physical(target, sid, d, timeoutMs || 1500, accept);
             if (uds) { this.stats.ms += Date.now() - t0; this.stats.timed++; }
             if (!uds) {
+                if (diag.parked()) return null;
                 this.stats.missed++;
                 this.misses[target] = (this.misses[target] || 0) + 1;
                 if (this.silent(target)) { this.stats.silent++; this.log.info('unit ' + hex(target) + ': no answer ' + this.silentAfter + ' times in a row - skipped until the next scan'); }
@@ -134,9 +146,18 @@ class ReadOnlyDiag {
     discover(opts) {
         const d = DISCOVER.slice();
         try { check(ALL, 0x22, d, true); } catch (e) { return this.blocked(e); }
+        const diag = LINKS.get(this);
+        if (diag.parked()) {
+            diag._held();
+            return Promise.resolve(new Map());
+        }
         return this.queue(async () => {
+            if (diag.parked()) {
+                diag._held();
+                return new Map();
+            }
             this.stats.sent++;
-            const replies = await LINKS.get(this).functional(0x22, d, Object.assign({ idleMs: 3000, maxMs: 15000 }, opts));
+            const replies = await diag.functional(0x22, d, Object.assign({ idleMs: 3000, maxMs: 15000 }, opts));
             const out = new Map();
             replies.forEach((u, addr) => {
                 out.set(addr, u[0] === 0x62 && u[1] === 0xF1 && u[2] === 0x50 && u.length >= 6 ? hex(((u[3] << 16) | (u[4] << 8) | u[5]) >>> 0, 6) : '');

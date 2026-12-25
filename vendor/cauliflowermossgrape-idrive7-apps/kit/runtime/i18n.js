@@ -15,19 +15,20 @@ function getSystemLanguage() { return systemLanguage; }
 function normalizeLanguage(raw) {
     if (raw === undefined || raw === null) return null;
     if (typeof raw === 'object') {
-        const inner = raw.language || raw.code || raw.locale || raw.name || raw.value;
+        const inner = raw.currentDisplayLanguage !== undefined ? raw.currentDisplayLanguage
+            : (raw.language || raw.code || raw.locale || raw.name || raw.value);
         return inner !== undefined ? normalizeLanguage(inner) : null;
     }
     const s = String(raw).trim();
     if (!s || /^auto$/i.test(s) || /^c(\.|$)/i.test(s) || /^posix$/i.test(s)) return null;
     const low = s.toLowerCase().replace(/\..*$/, '').replace(/@.*$/, '');
-    if (/^zh[-_]?tw\b|^zh[-_]?hk\b|^zh[-_]?mo\b|^zh[-_]?hant\b|chinese[_ -]?traditional|traditional[_ -]?chinese/.test(low)) {
+    if (/^zh[-_]?tw\b|^zh[-_]?hk\b|^zh[-_]?mo\b|^zh[-_]?hant\b|chinese[_ -]?traditional|traditional[_ -]?chinese|^(?:chinesisch|kantonesisch)[_-]?traditionell$/.test(low)) {
         return 'zh-TW';
     }
-    if (/^zh[-_]?cn\b|^zh[-_]?sg\b|^zh[-_]?hans\b|^zh$|chinese[_ -]?simplified|simplified[_ -]?chinese/.test(low)) {
+    if (/^zh[-_]?cn\b|^zh[-_]?sg\b|^zh[-_]?hans\b|^zh$|chinese[_ -]?simplified|simplified[_ -]?chinese|^(?:chinesisch|kantonesisch)[_-]?simple$/.test(low)) {
         return 'zh-CN';
     }
-    if (/^[a-z]{2}(?:[-_][a-z]{2})?$/.test(low) || /english|german|deutsch|french|francais|spanish|espanol|italian|italiano|japanese|korean|russian|dutch|polish|portuguese|swedish|turkish|arabic/.test(low)) {
+    if (/^[a-z]{2}(?:[-_][a-z]{2})?$/.test(low) || /english|englisch|german|deutsch|french|franzoesisch|francais|spanish|spanisch|espanol|italian|italienisch|italiano|japanese|japanisch|korean|koreanisch|russian|russisch|dutch|niederlaendisch|flaemisch|polish|polnisch|portuguese|portugiesisch|swedish|schwedisch|norwegian|norwegisch|danish|daenisch|finnish|finnisch|czech|tschechisch|greek|griechisch|hungarian|ungarisch|romanian|rumaenisch|slovak|slowakisch|slovenian|slowenisch|ukrainian|ukrainisch|vietnamese|vietnamesisch|indonesian|indonesisch|hebrew|hebraeisch|turkish|tuerkisch|arabic|arabisch|thai/.test(low)) {
         return 'en';
     }
     return null;

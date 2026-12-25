@@ -1,0 +1,21 @@
+[Unit]
+Description=Cockpit+ On-Demand CID Vision Service
+After=local-fs.target cluster-render.socket waze-on-cluster.service
+
+[Service]
+Type=simple
+PermissionsStartOnly=true
+User=hmi_5000
+Group=hmi_5000
+Environment=XDG_RUNTIME_DIR=/run/wayland
+Environment=WAYLAND_DISPLAY=wayland-0
+ExecStartPre=/bin/sh -c 'mkdir -p /dev/shm/cockpit-vision && rm -f /dev/shm/cockpit-vision/frame.raw /dev/shm/cockpit-vision/center.rgb /dev/shm/cockpit-vision/cover.sock /dev/shm/cockpit-vision/state.json* /dev/shm/cockpit-vision/*.rgba* /dev/shm/cockpit-vision/*.rgb* && chown hmi_5000:tm_oap_app /dev/shm/cockpit-vision && chmod 0777 /dev/shm/cockpit-vision'
+ExecStart=/var/opt/cockpit-fullview/current/cockpit-cid-vision
+SupplementaryGroups=tm_oap_app
+Nice=10
+LimitCORE=1
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

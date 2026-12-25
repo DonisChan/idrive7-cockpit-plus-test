@@ -34,6 +34,9 @@ const CLAIM = 9, TOUCH = 105, CLOSED = 106;
 // mgu-render/1 (mgu-store native/mgu-render/PROTOCOL.md)
 const X = { MODE: 0x4d520001, GRAB: 0x4d520002, READY: 0x4d520101, STATE: 0x4d520102, CCU: 0x4d520103 };
 const X_MODE_LAYER = 1;
+// mgu-render/1 pixmaps (X_PIXMAP): premultiplied RGBA or opaque RGBA, linear filter (1)
+const X_PIXMAP = 0x4d520003, X_PIXELS = 0x4d520004, PIX_PREMUL = 1, PIX_OPAQUE = 2;
+const OP_IMAGE = 18;
 
 function msg(type, payload) {
     const len = payload ? payload.length : 0;
@@ -44,6 +47,47 @@ function msg(type, payload) {
     return b;
 }
 function words(u32) { return Buffer.from(u32.buffer, u32.byteOffset, u32.byteLength); }
+function premultiply(d, n) {
+    const b = Buffer.allocUnsafe(n * 4);
+    for (let i = 0; i < n * 4; i += 4) {
+        const a = d[i + 3];
+        b[i] = (d[i] * a + 127) / 255; b[i + 1] = (d[i + 1] * a + 127) / 255; b[i + 2] = (d[i + 2] * a + 127) / 255; b[i + 3] = a;
+    }
+    return b;
+}
+function nativeOps(u) {
+    let out = null, of = null;
+    const f = new Float32Array(u.buffer, u.byteOffset, u.length), n = u.length;
+    let i = 0;
+    while (i < n) {
+        const op = u[i++];
+        switch (op) {
+        case 1: case 16: i += 1; break;
+        case 2: i += 5; break;
+        case 3: i += 5 + 2 * u[i + 4]; break;
+        case 6: i += 6 + 2 * u[i + 5]; break;
+        case 4: case 9: i += 6; break;
+        case 5: i += 7; break;
+        case 7: i += 8; break;
+        case 8: i += 11; break;
+        case 10: i += 1 + 9 * u[i]; break;
+        case 11: i += 3 + 8 * u[i + 2]; break;
+        case 12: case 17: i += 3; break;
+        case 13: i += 4; break;
+        case 14: break;
+        case 15: i += 9; break;
+        case OP_IMAGE: {
+            if (i + 6 > n) return out || u;
+            if (!out) { out = new Uint32Array(u); of = new Float32Array(out.buffer, out.byteOffset, out.length); }
+            const id = u[i], x = f[i + 2], y = f[i + 3], w = f[i + 4], h = f[i + 5];
+            of[i] = x; of[i + 1] = y; of[i + 2] = w; of[i + 3] = h; of[i + 4] = 0; out[i + 5] = id;
+            i += 6; break;
+        }
+        default: return out || u;
+        }
+    }
+    return out || u;
+}
 
 class RenderClient extends EventEmitter {
     constructor(appId, log, opts) {
@@ -179,7 +223,10 @@ class RenderClient extends EventEmitter {
             if (type === X.READY && p.length >= 12) {
                 const caps = p.readUInt32LE(8);
                 this.native = true;
-                this.info = { touch: !!(caps & 1), controller: !!(caps & 2), frontGate: !!(caps & 4) };
+                this.info = {
+                    touch: !!(caps & 1), controller: !!(caps & 2), frontGate: !!(caps & 4),
+                    pixmap: !!(caps & 8), pixmapSide: p.length >= 48 ? p.readUInt32LE(44) : 0,
+                };
             } else if (type === E.READY) {
                 this.ready = true; this.errLogged = false;
                 this.screen = { w: p.readUInt32LE(4), h: p.readUInt32LE(8) };
@@ -282,15 +329,36 @@ class RenderClient extends EventEmitter {
     }
     /** upload a pixel image when this connection hasn't got its current version */
     _ensureImage(id) {
-        if (this.native) { if (!this.imgWarned) { this.imgWarned = true; this.log.warn('renderd: pixel images need the upstream dialect'); } return; }
         const im = rec.imageById.get(id);
         if (!im || !im.data) return;
+        if (this.native) { this._ensurePixmap(id, im); return; }
         if (this.sent.image.get(id) === im.ver) return;
         const head = Buffer.alloc(12);
         head.writeUInt32LE(id, 0); head.writeUInt32LE(im.w, 4); head.writeUInt32LE(im.h, 8);
         const px = Buffer.from(im.data.buffer, im.data.byteOffset, im.w * im.h * 4);
         this._write(msg(M.IMAGE, Buffer.concat([head, px])));
         this.sent.image.set(id, im.ver);
+    }
+    _ensurePixmap(id, im) {
+        const side = this.info && this.info.pixmapSide;
+        if ((this.info && !this.info.pixmap) || (side && (im.w > side || im.h > side))) {
+            if (!this.imgWarned) { this.imgWarned = true; this.log.warn('renderd: renderer takes no pixmap ' + im.w + 'x' + im.h); }
+            return;
+        }
+        const have = this.sent.image.get(id);
+        if (have && have.ver === im.ver && have.w === im.w && have.h === im.h) return;
+        const n = im.w * im.h, d = im.data;
+        if (d.length < n * 4) return;
+        let opaque = true;
+        for (let i = 3; i < n * 4; i += 4) if (d[i] !== 255) { opaque = false; break; }
+        const format = opaque ? PIX_OPAQUE : PIX_PREMUL;
+        if (!have || have.w !== im.w || have.h !== im.h || have.format !== format) {
+            this._write(this._u32msg(X_PIXMAP, [id, im.w, im.h, format, 1]));
+        }
+        const head = new Uint32Array([id, 1, 0, 0, im.w, im.h]);
+        const px = opaque ? Buffer.from(d.buffer, d.byteOffset, n * 4) : premultiply(d, n);
+        this._write(msg(X_PIXELS, Buffer.concat([words(head), px])));
+        this.sent.image.set(id, { ver: im.ver, w: im.w, h: im.h, format });
     }
     _ensureLayer(id) {
         if (this.sent.layer.has(id)) return;
@@ -311,8 +379,9 @@ class RenderClient extends EventEmitter {
         if (!this.ready || !this.placement) return false;
         this._ensureRes(r);
         this.waiting = true;
-        return this._write(msg(M.FRAME, words(r.words())));
+        const u = r.words();
+        return this._write(msg(M.FRAME, words(this.native && r.images && r.images.size ? nativeOps(u) : u)));
     }
 }
 
-module.exports = { RenderClient, SOCKET, SOCKETS };
+module.exports = { RenderClient, SOCKET, SOCKETS, nativeOps };

@@ -1,0 +1,11 @@
+[Unit]
+Description=Cockpit+ On-Demand Diagnostic Logs Socket
+After=local-fs.target
+
+[Socket]
+ListenStream=/run/cockpit-logs.sock
+SocketMode=0666
+Accept=no
+
+[Install]
+WantedBy=multi-user.target

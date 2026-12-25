@@ -15,6 +15,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Build and test CID vision
+        run: make -B -C native/cockpit-cid-vision all test
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:

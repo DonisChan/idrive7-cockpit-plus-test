@@ -12,7 +12,7 @@
  * Recording a whole frame costs well under a millisecond; nothing here touches pixels.
  */
 const { Canvas, rgba } = require('./canvas');
-const fonts = require('./fonts');
+const fonts = require('./fonts').baked;
 const { t } = require('./i18n');
 
 const OP = {
@@ -233,35 +233,39 @@ class Recorder {
         const s = opts.literal ? String(str) : t(str), family = opts.font || 'label';
         const f = fonts.get(family, size * this.textScale, s);
         if (!f) return 0;
-        const sc = size / f.size, sp = opts.spacing || 0;
-        const w = fonts.measure(f, s) * sc + sp * Math.max(0, s.length - 1);
+        const sp = opts.spacing || 0;
+        const w = fonts.measureMixed(f, size, s, sp);
         let pen = opts.align === 'center' ? x - w / 2 : opts.align === 'right' ? x - w : x;
-        let cnt = 0;
-        const head = this.n;
-        this._grow(4 + s.length * 8);
+        // One GLYPHS command per atlas run. Mixed Chinese and Latin text
+        // must use the same fallback and advances as textWidth.
+        this._grow(s.length * 12);
         const fl = this.f, u = this.u;
-        let i = head + 4;
+        let i = this.n, head, current;
         for (const ch of s) {
-            const g = f.glyphs[ch.codePointAt(0)] || f.glyphs[63];
-            if (!g) continue;
+            const resolved = fonts.resolveGlyph(f, ch.codePointAt(0));
+            if (!resolved) continue;
+            const g = resolved.g, sc = size / resolved.font.size;
             const gx = g[0], gy = g[1], gw = g[2], gh = g[3];
             if (gw && gh) {
+                if (current !== resolved.font) {
+                    current = resolved.font;
+                    const aid = atlasId(current, current.family || family);
+                    this.atlases.add(aid);
+                    head = i;
+                    u[i++] = OP.GLYPHS; u[i++] = aid; u[i++] = pack(c); u[i++] = 0;
+                }
                 fl[i++] = pen + g[4] * sc; fl[i++] = y + g[5] * sc; fl[i++] = gw * sc; fl[i++] = gh * sc;
                 fl[i++] = gx; fl[i++] = gy; fl[i++] = gx + gw; fl[i++] = gy + gh;
-                cnt++;
+                u[head + 3]++;
             }
             pen += g[6] * sc + sp;
         }
-        if (cnt) {
-            const aid = atlasId(f, f.family || family); this.atlases.add(aid);
-            u[head] = OP.GLYPHS; u[head + 1] = aid; u[head + 2] = pack(c); u[head + 3] = cnt;
-            this.n = i;
-        }
+        this.n = i;
         return w;
     }
     textWidth(str, size, opts) {
         const s = opts && opts.literal ? String(str) : t(str), f = fonts.get((opts && opts.font) || 'label', size * this.textScale, s);
-        return f ? fonts.measure(f, s) * (size / f.size) + ((opts && opts.spacing) || 0) * Math.max(0, s.length - 1) : 0;
+        return f ? fonts.measureMixed(f, size, s, opts && opts.spacing) : 0;
     }
 
     /** Draw a cached layer (see layer()) at x, y. Canvas layers (old code) are not supported. */

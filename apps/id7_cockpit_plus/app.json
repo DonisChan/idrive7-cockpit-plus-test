@@ -1,8 +1,8 @@
 {
   "id": "id7_cockpit_plus",
   "title": "Cockpit+",
-  "description": "Cockpit+ for BMW iDrive 7 (KOMBI4 + HUD): calibrated KOMBI4 bezel SDF FullView with 340/7 halo & custom fade width, symmetric Center Small Map (0x203), Pure Stock 0x100+0x200 mode, smooth BC card cycling, raised 5AU turn card & ETA pill, and bold HUD navigation",
-  "version": "0.9.40",
+  "description": "Cockpit+ for BMW iDrive 7 (KOMBI4 + HUD): calibrated KOMBI4 bezel SDF FullView with 340/7 halo & custom fade width, symmetric Center Small Map (0x203), Pure Stock 0x100+0x200 mode, smooth BC card cycling, camera-clearance turn card & ETA pill, and bold HUD navigation",
+  "version": "0.10.7",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "idrive7-cockpit-plus",
@@ -12,27 +12,187 @@
     "redline_nav.js": "apps/redline/nav.js"
   },
   "bundleNotices": [
-    "Cockpit+ (id7_cockpit_plus) - GNU General Public License v3.0 (GPL-3.0, see LICENSE).",
-    "Built upon chyiz/idrive7-cluster-plus (GPL-3.0) with Cockpit+ 5AU lane guidance, iOS turn card, ETA pill, and adjustable layout.",
+    "ID7 Cockpit+ (id7_cockpit_plus)",
+    "Copyright (C) 2026 Hyperionism (国境线)",
+    "Official Repository: https://github.com/Hyperionism/idrive7-cockpit-plus",
+    "Project Support Page: https://hyperionism.github.io/cockpit-plus-donate/",
     "",
-    "Bundled runtime dependencies retain their upstream licenses:",
-    "- kit/*, redline_hud_nav.js, redline_nav.js: MIT License (cauliflowermossgrape/idrive7-apps)",
-    "- cluster_render_client.js: MPL-2.0, Copyright (C) 2026 Robert Nisipeanu",
-    "- jpeg_decoder.js (jpeg-js 0.4.4): Apache-2.0 / BSD-3-Clause",
-    "- kit/fonts/{bold,gear,label,light,num}.json: Ubuntu Font Licence 1.0 (LICENSE-UbuntuFont.txt)",
-    "- latin_auto.pack, kit/fonts/cjk.json & cjk_gothic.pack: Noto Sans & Noto Sans CJK (SC/JP/TC/KR), SIL Open Font License 1.1 (LICENSE-NotoSansCJK.txt)"
+    "================================================================================",
+    "LICENSE & ADDITIONAL TERMS (GNU GPL v3.0 Section 7)",
+    "================================================================================",
+    "",
+    "This program is free software licensed under the GNU General Public License",
+    "version 3 (GPL-3.0-only), as published by the Free Software Foundation.",
+    "This program is distributed WITHOUT ANY WARRANTY (see GPL-3.0 Sections 15–16).",
+    "See the LICENSE file for the complete license text.",
+    "",
+    "Pursuant to Section 7 of the GNU General Public License version 3, the",
+    "following Additional Terms apply to the original ID7 Cockpit+ code and",
+    "derivative works based on it (upstream/third-party components listed below",
+    "retain their respective licenses):",
+    "",
+    "1. Preservation of Legal Notices and Author Attributions (GPL-3.0 Section 7(b)):",
+    "   Every copy, redistribution, pre-installed package (.mgu / .tgz), or modified",
+    "   version MUST preserve:",
+    "   - All copyright notices and SPDX license headers in source files;",
+    "   - This NOTICE file and the LICENSE file;",
+    "   - The author attribution (\"Hyperionism (国境线)\") and official repository URL",
+    "     in package metadata (app.json / component.json) and in the interactive",
+    "     in-vehicle \"Support & About\" screen (Appropriate Legal Notices under",
+    "     GPL-3.0 Section 5(d)).",
+    "",
+    "2. Prohibition of Origin Misrepresentation (GPL-3.0 Section 7(c) & Section 5(a)):",
+    "   Any modified version distributed to others MUST carry prominent notices",
+    "   stating that it has been modified, identifying the modifier and date of",
+    "   modification, and MUST be clearly distinguished from the original official",
+    "   ID7 Cockpit+ release by Hyperionism. Stripping author attribution or passing",
+    "   off a modified or resold build as official ID7 Cockpit+ violates this",
+    "   license and terminates license rights as provided in GPL-3.0 Section 8",
+    "   (subject to the cure and reinstatement provisions of Section 8).",
+    "",
+    "3. No Trademark or Brand Grant (GPL-3.0 Section 7(e)):",
+    "   Nothing in this license grants any right to use the names \"ID7 Cockpit+\",",
+    "   \"Cockpit+\", \"Hyperionism\", or \"国境线\" for commercial promotion, white-label",
+    "   rebranding, or endorsement of third-party products or paid installation",
+    "   services.",
+    "",
+    "4. Paid Distribution & Corresponding Source (GPL-3.0 Sections 6 & 10):",
+    "   Anyone who charges a fee for installing, bundling, or conveying this",
+    "   software MUST convey or offer the complete Corresponding Source Code",
+    "   (including all modifications) in accordance with GPL-3.0 Section 6, without",
+    "   imposing further restrictions prohibited by GPL-3.0 Section 10.",
+    "",
+    "================================================================================",
+    "UPSTREAM & THIRD-PARTY ATTRIBUTIONS",
+    "================================================================================",
+    "",
+    "- chyiz/idrive7-cluster-plus: GNU GPL v3.0",
+    "- cauliflowermossgrape/idrive7-apps (kit/*, redline_nav.js, redline_hud_nav.js): MIT License",
+    "- robertnisipeanu/idrive-apps (cluster-render client/protocol/kit): MPL-2.0",
+    "- robertnisipeanu/idrive-apps (cluster-render service, waze-on-cluster, robertn_waze_cluster): GPL-3.0-or-later",
+    "- jpeg-js 0.4.4 (jpeg_decoder.js): Apache-2.0 / BSD-3-Clause",
+    "- stb_image v2.34 (native/cockpit-cid-vision/stb_image.h, nothings/stb@21866938): Public Domain / MIT License",
+    "- Ubuntu Font (kit/fonts/*.json): Ubuntu Font Licence 1.0",
+    "- Noto Sans & Noto Sans CJK (latin_auto.pack, cjk_gothic.pack): SIL Open Font License 1.1",
+    "- Cockpit Hangul (subset of Nanum Gothic Regular, Copyright (c) 2010 NHN Corporation): SIL Open Font License 1.1",
+    "",
+    "Cockpit Hangul is a renamed, unhinted Hangul subset of Nanum Gothic Regular.",
+    "Source: https://github.com/google/fonts/tree/main/ofl/nanumgothic",
+    "",
+    "Copyright (c) 2010, NHN Corporation (http://www.nhncorp.com),",
+    "with Reserved Font Name Nanum, Naver Nanum, NanumGothic, Naver",
+    "NanumGothic, NanumMyeongjo, Naver NanumMyeongjo, NanumBrush, Naver",
+    "NanumBrush, NanumPen, Naver NanumPen.",
+    "",
+    "This Font Software is licensed under the SIL Open Font License, Version 1.1.",
+    "This license is copied below, and is also available with a FAQ at:",
+    "http://scripts.sil.org/OFL",
+    "",
+    "",
+    "-----------------------------------------------------------",
+    "SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007",
+    "-----------------------------------------------------------",
+    "",
+    "PREAMBLE",
+    "The goals of the Open Font License (OFL) are to stimulate worldwide",
+    "development of collaborative font projects, to support the font creation",
+    "efforts of academic and linguistic communities, and to provide a free and",
+    "open framework in which fonts may be shared and improved in partnership",
+    "with others.",
+    "",
+    "The OFL allows the licensed fonts to be used, studied, modified and",
+    "redistributed freely as long as they are not sold by themselves. The",
+    "fonts, including any derivative works, can be bundled, embedded,",
+    "redistributed and/or sold with any software provided that any reserved",
+    "names are not used by derivative works. The fonts and derivatives,",
+    "however, cannot be released under any other type of license. The",
+    "requirement for fonts to remain under this license does not apply",
+    "to any document created using the fonts or their derivatives.",
+    "",
+    "DEFINITIONS",
+    "\"Font Software\" refers to the set of files released by the Copyright",
+    "Holder(s) under this license and clearly marked as such. This may",
+    "include source files, build scripts and documentation.",
+    "",
+    "\"Reserved Font Name\" refers to any names specified as such after the",
+    "copyright statement(s).",
+    "",
+    "\"Original Version\" refers to the collection of Font Software components as",
+    "distributed by the Copyright Holder(s).",
+    "",
+    "\"Modified Version\" refers to any derivative made by adding to, deleting,",
+    "or substituting -- in part or in whole -- any of the components of the",
+    "Original Version, by changing formats or by porting the Font Software to a",
+    "new environment.",
+    "",
+    "\"Author\" refers to any designer, engineer, programmer, technical",
+    "writer or other person who contributed to the Font Software.",
+    "",
+    "PERMISSION & CONDITIONS",
+    "Permission is hereby granted, free of charge, to any person obtaining",
+    "a copy of the Font Software, to use, study, copy, merge, embed, modify,",
+    "redistribute, and sell modified and unmodified copies of the Font",
+    "Software, subject to the following conditions:",
+    "",
+    "1) Neither the Font Software nor any of its individual components,",
+    "in Original or Modified Versions, may be sold by itself.",
+    "",
+    "2) Original or Modified Versions of the Font Software may be bundled,",
+    "redistributed and/or sold with any software, provided that each copy",
+    "contains the above copyright notice and this license. These can be",
+    "included either as stand-alone text files, human-readable headers or",
+    "in the appropriate machine-readable metadata fields within text or",
+    "binary files as long as those fields can be easily viewed by the user.",
+    "",
+    "3) No Modified Version of the Font Software may use the Reserved Font",
+    "Name(s) unless explicit written permission is granted by the corresponding",
+    "Copyright Holder. This restriction only applies to the primary font name as",
+    "presented to the users.",
+    "",
+    "4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font",
+    "Software shall not be used to promote, endorse or advertise any",
+    "Modified Version, except to acknowledge the contribution(s) of the",
+    "Copyright Holder(s) and the Author(s) or with their explicit written",
+    "permission.",
+    "",
+    "5) The Font Software, modified or unmodified, in part or in whole,",
+    "must be distributed entirely under this license, and must not be",
+    "distributed under any other license. The requirement for fonts to",
+    "remain under this license does not apply to any document created",
+    "using the Font Software.",
+    "",
+    "TERMINATION",
+    "This license becomes null and void if any of the above conditions are",
+    "not met.",
+    "",
+    "DISCLAIMER",
+    "THE FONT SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND,",
+    "EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF",
+    "MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT",
+    "OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE",
+    "COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,",
+    "INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL",
+    "DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING",
+    "FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM",
+    "OTHER DEALINGS IN THE FONT SOFTWARE."
   ],
   "repoTitle": "GitHub Repository",
   "repoLink": "github.com/Hyperionism/idrive7-cockpit-plus",
   "loggingId": "OA7C",
   "iconGlyph": "id7_cockpit_plus",
-  "mguHmi": ["ID7"],
+  "mguHmi": [
+    "ID7"
+  ],
   "requires": {
-    "cluster-render": "2.9.13",
-    "waze-on-cluster": "2.9.7",
-    "cockpit-fullview": "1.2.2"
+    "cluster-render": "2.9.14",
+    "waze-on-cluster": "2.9.15",
+    "cockpit-fullview": "1.2.25"
   },
   "signals": {
+    "de.bmw.infotainment.controlelements.FrontCCU": {
+      "_optional": "Read rotary input only while the graphical menu has focus without a renderer controller",
+      "statusRotaryEncoderState": "rs"
+    },
     "de.bmw.infotainment.vehicle.CDS": {
       "statusEngineSpeed2": "rs",
       "statusEngineTemperature": "rs",
@@ -93,7 +253,8 @@
     },
     "de.bmw.infrastructure.VehicleCondition": {
       "_optional": "pause UDS polling when car is locked & asleep",
-      "VehicleCondition": "s"
+      "VehicleCondition": "s",
+      "vehicleConditionNoCrc": "s"
     },
     "de.bmw.infotainment.navigation.guiding.Guidance": {
       "_optional": "read BMW navigation route state, turns, lanes, ETA & intersection state for Cluster + HUD navigation",
@@ -134,7 +295,10 @@
     "de.bmw.infotainment.a4a.carplay.CarPlayManager": {
       "_optional": "detect active Apple Maps / CarPlay route guidance",
       "_instances": "CarPlayManagerInst1",
-      "projectedGuidanceActive": "rs"
+      "projectedGuidanceActive": "rs",
+      "_broadcasts": [
+        "onScreenChange"
+      ]
     },
     "de.bmw.infotainment.sdi.aap.androidautoprojectedmanager.AndroidAutoProjectedManager": {
       "_optional": "detect active Google Maps / Android Auto route guidance",
@@ -165,10 +329,27 @@
       "statusBordcomputerAverage": "rs",
       "statusBordcomputerTravelData": "rs",
       "statusBordcomputerElectricData": "rs",
+      "statusConsumptionAverageElectricVehicle": "rs",
       "statusKombiSelection": "rs",
       "statusDisplayElectricalPowerDistribution": "rs",
       "statusShowTimeDate": "rs",
       "timeDateUTC": "rs"
+    },
+    "de.bmw.infotainment.resetlogic.ResetLogic3": {
+      "_optional": "Car Status trip computer selection (Since start / refuel / charge / individual) and trip averages",
+      "_instances": "1",
+      "bcDataAll": "rs"
+    },
+    "de.bmw.infotainment.resetlogic.ResetLogic": {
+      "_optional": "legacy Car Status trip computer selection fallback",
+      "_instances": "1",
+      "bcDataAll": "rs",
+      "averageConsumption": "rs"
+    },
+    "de.bmw.infotainment.ConsumptionHistory3": {
+      "_optional": "active ResetLogic period selection sync for curved Efficiency card",
+      "_instances": "1",
+      "resetOption": "rs"
     },
     "com.harman.infotainment.systeminfrastructure.autotime.autotime.AutoTime": {
       "_optional": "head-unit local clock and timezone offset for charging finish time",
@@ -176,21 +357,28 @@
       "current": "rs"
     },
     "de.bmw.infotainment.hmi.hmicontext.HMIContext": {
-      "_optional": "active CID HMI timezone enum fallback for charging finish time",
+      "_optional": "active CID HMI timezone and display language for auto i18n and charging finish time",
       "_instances": "HMI_CID",
-      "currentTimeZone": "rs"
+      "currentTimeZone": "rs",
+      "currentDisplayLanguage": "rs"
     },
     "de.bmw.infotainment.connectivity.telephony.ConnectivityAggregator": {
       "_optional": "detect active / incoming / dialing / held phone calls so cluster 0x203 yields to BMW native Call Card",
       "aggregatedCallState": "rs"
     },
     "de.bmw.infotainment.hmi.hmimediastate.HmiMediaState": {
-      "_optional": "active media title, artist, playback position, and JPEG/PNG album art across CarPlay/Bluetooth/USB/Radio",
+      "_optional": "active media title, artist, playback position, source menu, and JPEG/PNG album art across CarPlay/Bluetooth/USB/Radio",
       "_instances": "HMI_CID",
       "playerMetadata": "rs",
       "mainMenuMetadata": "rs",
       "trackProgress": "rs",
-      "coverArt": "rs"
+      "coverArt": "rs",
+      "menu": "rs"
+    },
+    "de.bmw.infotainment.tuner.fmamdab.tunerfmamdab.TunerFmAmDab": {
+      "_optional": "FM/AM/DAB/HD radio station artwork (stationIconPicture, albumCoverPicture, pictureSlideShow) and station metadata",
+      "_instances": "*",
+      "currentStationFmDabAm": "rs"
     },
     "de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer": {
       "_optional": "CarPlay, Bluetooth, USB, and Android Auto play/pause state, live metadata/lyrics, cover file path, and playback time",
@@ -245,12 +433,42 @@
   },
   "screens": [
     {
+      "name": "STUDIO",
+      "kind": "canvas",
+      "title": "Cockpit+",
+      "graphic": "STUDIO_GFX",
+      "bar": false,
+      "buttons": [
+        [
+          "ST_PREV",
+          "Previous item"
+        ],
+        [
+          "ST_NEXT",
+          "Next item"
+        ],
+        [
+          "ST_OK",
+          "Select item"
+        ],
+        [
+          "ST_BACK",
+          "Go back"
+        ]
+      ]
+    },
+    {
       "name": "MAIN",
       "kind": "menu",
       "title": "Cockpit+",
       "settings": false,
       "repoLink": false,
       "items": [
+        [
+          "button",
+          "BTN_STUDIO",
+          "Graphical menu"
+        ],
         [
           "tworow",
           "STATUS_SUMMARY",
@@ -274,7 +492,7 @@
         [
           "button",
           "BTN_DIAG",
-          "Live Telemetry & Diagnostics"
+          "Diagnostics & Logs"
         ]
       ]
     },
@@ -285,6 +503,7 @@
       "repoLink": true,
       "settings": [
         "enabled",
+        "driverProfileOwn",
         "displayTarget",
         "vehicle",
         "uiLanguage",
@@ -292,15 +511,36 @@
         [
           "button",
           "BTN_UNITS_MENU",
-          "Fine-tune units & oil threshold..."
+          "Units & thresholds..."
         ],
         "smartAlerts",
         [
           "button",
-          "BTN_ALERTS_MENU",
-          "Preview smart alerts..."
+          "BTN_SUPPORT",
+          "Support & About..."
+        ]
+      ]
+    },
+    {
+      "name": "SUPPORT",
+      "kind": "menu",
+      "title": "Support & About",
+      "repoLink": false,
+      "items": [
+        [
+          "tworow",
+          "SUPPORT_INFO",
+          "Support the project"
         ],
-        "demo"
+        [
+          "tworow",
+          "SUPPORT_NOTICE",
+          "License & Attribution"
+        ],
+        [
+          "graphic",
+          "SUPPORT_QR"
+        ]
       ]
     },
     {
@@ -313,7 +553,10 @@
         "fuelEffUnit",
         "evEffUnit",
         "pressUnit",
-        "coldOilC"
+        "coldOilC",
+        "oilWarnC",
+        "coolantWarnC",
+        "gearboxWarnC"
       ]
     },
     {
@@ -378,22 +621,20 @@
         [
           "button",
           "BTN_COCKPIT_NAV",
-          "FullView map, nav cards & speed..."
+          "Map & navigation layout..."
         ],
         [
           "button",
           "BTN_LAYOUT_POS",
-          "Adjust widget positions (free X/Y)..."
+          "Widget position studio..."
         ],
         "widgetMedia",
         "mediaBackdrop",
+        "mediaShowAlbum",
         "widgetTrip",
+        "tripArcTheme",
         "widgetTpms",
-        [
-          "checkbox",
-          "WIDGET_CHARGING",
-          "Right widget: Charging finish time (auto)"
-        ],
+        "cidJunctionCluster",
         "belowSpeedLine1",
         "belowSpeedLine2",
         "belowSpeedPlate",
@@ -409,10 +650,12 @@
     {
       "name": "COCKPIT_NAV",
       "kind": "menu",
-      "title": "Cluster Nav & Speed Layout",
+      "title": "Map & Navigation Layout",
       "repoLink": false,
       "settings": [
         "mapHostMode",
+        "clusterPauseInSport",
+        "callsHudOnly",
         "nativeMapZoom",
         "mapBezelFeather",
         "mapBezelFeatherCustomPx",
@@ -432,24 +675,30 @@
           "Increase opacity (+5%)"
         ],
         "clusterTurnCard",
+        [
+          "tworow",
+          "WOC_CARD_STATUS",
+          "Map turn card"
+        ],
+        [
+          "button",
+          "BTN_WOC_OFF",
+          "Turn off map turn card"
+        ],
         "turnCardTriggerM",
         "turnCardAlign",
         "turnCardScale",
-        "turnCardTextOffsetX",
         "turnCardPlate",
         "clusterEtaPill",
         "etaPillScale",
         "etaPillPlate",
+        "amapLaneOutput",
+        "clusterCidLaneScale",
         "clusterSpeedOverlay",
         "speedDisplayOffset",
         "speedFontStyle",
         "speedScale",
-        "speedPlate",
-        [
-          "button",
-          "BTN_NAV_TO_POS",
-          "Adjust widget positions (free X/Y)..."
-        ]
+        "speedPlate"
       ]
     },
     {
@@ -460,6 +709,16 @@
       "settings": [
         "posTarget",
         "posStep",
+        [
+          "button",
+          "BTN_POS_CAMERA",
+          "Turn card: clear camera"
+        ],
+        [
+          "button",
+          "BTN_POS_TOP",
+          "Turn card: top center"
+        ],
         [
           "tworow",
           "POS_STATUS",
@@ -504,21 +763,66 @@
       "repoLink": false,
       "settings": [
         "hudNavMode",
+        "hudLayoutProfile",
+        "hudPauseInSport",
+        "hudShowRoad",
+        "hudShowTurn",
+        "hudJunctionMode",
+        "hudJunctionTriggerM",
+        "hudShowLanes",
         "hudHeadway",
+        "hudShowVitals",
         "hudLine1",
         "hudLine2",
         "hudLine3",
         [
           "button",
           "BTN_HUD_TO_POS",
-          "Adjust HUD position (free X/Y)..."
+          "HUD position..."
+        ],
+        [
+          "button",
+          "BTN_HUD_TO_CALIB",
+          "Vision calibration..."
+        ]
+      ]
+    },
+    {
+      "name": "HUD_CALIB",
+      "kind": "menu",
+      "title": "HUD & Vision Calibration",
+      "repoLink": false,
+      "items": [
+        [
+          "button",
+          "BTN_HUD_CALIB_BOX",
+          "30s HUD Alignment Crosshair"
+        ],
+        [
+          "button",
+          "BTN_HUD_DEMO_REPLAY",
+          "30s Offline Demo Replay (Lanes + 3D Junction)"
+        ],
+        [
+          "button",
+          "BTN_HUD_PHONE_QR",
+          "Start Phone QR Calibration (10 min)"
+        ],
+        [
+          "tworow",
+          "HUD_CALIB_INFO",
+          "Calibration Status"
+        ],
+        [
+          "graphic",
+          "HUD_CALIB_QR"
         ]
       ]
     },
     {
       "name": "DIAG",
       "kind": "menu",
-      "title": "Live Telemetry & Diagnostics",
+      "title": "Diagnostics & Logs",
       "repoLink": false,
       "items": [
         [
@@ -528,8 +832,32 @@
         ],
         [
           "button",
-          "BTN_PROBE_BRAKE",
-          "Record 30s Brake & HUD Nav Probe"
+          "BTN_REC_LOGS",
+          "Record Debug Logs (30 min)"
+        ],
+        [
+          "button",
+          "BTN_EXPORT_LOGS",
+          "Export Logs via Phone QR"
+        ],
+        [
+          "button",
+          "BTN_STOP_EXPORT",
+          "Stop Log Download"
+        ],
+        [
+          "tworow",
+          "DIAG_LOG_STATUS",
+          "Diagnostic Log Recording & Export"
+        ],
+        [
+          "graphic",
+          "DIAG_LOG_QR"
+        ],
+        [
+          "button",
+          "BTN_ALERTS_MENU",
+          "Preview smart alerts..."
         ],
         [
           "tworow",
@@ -586,6 +914,9 @@
           "DIAG_UDS",
           "Read-Only UDS & Aux Telemetry"
         ]
+      ],
+      "settings": [
+        "demo"
       ]
     }
   ],
@@ -595,6 +926,12 @@
       "label": "Enable Cockpit+",
       "type": "bool",
       "default": true
+    },
+    {
+      "key": "driverProfileOwn",
+      "label": "Remember per driver profile",
+      "type": "bool",
+      "default": false
     },
     {
       "key": "displayTarget",
@@ -653,39 +990,217 @@
       "default": true
     },
     {
+      "key": "mediaShowAlbum",
+      "label": "Media card show album line",
+      "type": "bool",
+      "default": false
+    },
+    {
       "key": "widgetTrip",
-      "label": "Right widget: Trip & powertrain",
+      "label": "Right widget: Efficiency & trip",
       "type": "bool",
       "default": true
     },
     {
+      "key": "tripArcTheme",
+      "label": "Consumption bar theme",
+      "type": "choice",
+      "default": "auto",
+      "options": [
+        [
+          "auto",
+          "Auto (by vehicle)"
+        ],
+        [
+          "gray",
+          "Gradient Gray"
+        ],
+        [
+          "orange",
+          "Vibrant Orange"
+        ],
+        [
+          "blue",
+          "Efficiency Blue"
+        ],
+        [
+          "red",
+          "Racing Red"
+        ]
+      ]
+    },
+    {
       "key": "widgetTpms",
-      "label": "Right widget: Tire pressure & alerts",
+      "label": "Right widget: Vehicle health & tires",
       "type": "bool",
       "default": true
     },
     {
       "key": "hudNavMode",
-      "label": "HUD during navigation",
+      "label": "HUD navigation style",
       "type": "choice",
       "default": "own_nav_minimap",
       "reset": 2,
       "options": [
         [
           "own_nav_minimap",
-          "Draw HUD nav + yield for intersection mini-map"
+          "Cockpit+ navigation"
         ],
         [
-          "own_nav_keep",
-          "Always draw HUD nav + metrics (never yield)"
-        ],
-        [
-          "yield_lanes",
-          "Draw HUD nav + yield during lane / mini-map"
+          "oem_nav_vision",
+          "BMW with overlays (advanced)"
         ],
         [
           "yield_route",
-          "Hide HUD metrics during entire active route"
+          "BMW original navigation"
+        ]
+      ]
+    },
+    {
+      "key": "hudLayoutProfile",
+      "label": "HUD height layout",
+      "type": "choice",
+      "default": "standard",
+      "options": [
+        [
+          "standard",
+          "Standard height (balanced)"
+        ],
+        [
+          "reduced",
+          "Reduced height (compact + graceful expand)"
+        ]
+      ]
+    },
+    {
+      "key": "hudPauseInSport",
+      "label": "Auto-pause HUD in Sport mode",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "hudShowRoad",
+      "label": "HUD road & exit banner",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "hudShowTurn",
+      "label": "HUD turn arrow & distance",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "hudShowVitals",
+      "label": "HUD left vitals telemetry",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "hudJunctionMode",
+      "label": "HUD junction view",
+      "type": "choice",
+      "default": "auto",
+      "options": [
+        [
+          "auto",
+          "Auto (CID 3D + CarPlay map fallback)"
+        ],
+        [
+          "cid_only",
+          "CID 3D junction only"
+        ],
+        [
+          "carplay_only",
+          "CarPlay map crop only"
+        ],
+        [
+          "off",
+          "Off"
+        ]
+      ]
+    },
+    {
+      "key": "hudJunctionTriggerM",
+      "label": "Junction view trigger distance",
+      "type": "choice",
+      "default": "350",
+      "options": [
+        [
+          "150",
+          "150 m before turn"
+        ],
+        [
+          "250",
+          "250 m before turn"
+        ],
+        [
+          "350",
+          "350 m before turn (default)"
+        ],
+        [
+          "500",
+          "500 m before turn"
+        ],
+        [
+          "700",
+          "700 m before turn"
+        ]
+      ]
+    },
+    {
+      "key": "cidJunctionCluster",
+      "label": "Right BC 3D junction view",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "clusterCidLaneScale",
+      "label": "Cluster lane bar size",
+      "type": "choice",
+      "default": "standard",
+      "options": [
+        [
+          "compact",
+          "Compact (85%)"
+        ],
+        [
+          "standard",
+          "Standard (100%)"
+        ],
+        [
+          "large",
+          "Large (115%)"
+        ],
+        [
+          "xlarge",
+          "Extra Large (130%)"
+        ]
+      ]
+    },
+    {
+      "key": "hudShowLanes",
+      "label": "Show lanes in Cockpit+ HUD",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "amapLaneOutput",
+      "label": "Amap cluster lanes",
+      "type": "choice",
+      "default": "cutout",
+      "options": [
+        [
+          "cutout",
+          "Show redrawn lanes (default)"
+        ],
+        [
+          "oem",
+          "OEM injection (shared signal)"
+        ],
+        [
+          "off",
+          "Off"
         ]
       ]
     },
@@ -977,11 +1492,15 @@
     },
     {
       "key": "gearDisplay",
-      "label": "Current gear (1-8 in D)",
+      "label": "Gear digit position",
       "type": "choice",
-      "default": "below_speed",
-      "reset": 2,
+      "default": "off",
+      "reset": 3,
       "options": [
+        [
+          "off",
+          "Off (default)"
+        ],
         [
           "below_speed",
           "Below speed"
@@ -989,10 +1508,6 @@
         [
           "next_to_d",
           "Next to D (bottom bar)"
-        ],
-        [
-          "off",
-          "Off"
         ]
       ]
     },
@@ -1000,7 +1515,7 @@
       "key": "brakeIndicator",
       "label": "Friction brake indicator",
       "type": "choice",
-      "default": "bar_num",
+      "default": "off",
       "options": [
         [
           "bar_num",
@@ -1183,6 +1698,54 @@
       ]
     },
     {
+      "key": "oilWarnC",
+      "label": "Oil red warning temp",
+      "type": "number",
+      "unit": "degC",
+      "default": 118,
+      "steps": [
+        105,
+        110,
+        115,
+        118,
+        120,
+        125,
+        130,
+        135
+      ]
+    },
+    {
+      "key": "coolantWarnC",
+      "label": "Coolant red warning temp",
+      "type": "number",
+      "unit": "degC",
+      "default": 108,
+      "steps": [
+        95,
+        100,
+        105,
+        108,
+        110,
+        115,
+        120
+      ]
+    },
+    {
+      "key": "gearboxWarnC",
+      "label": "Gearbox red warning temp",
+      "type": "number",
+      "unit": "degC",
+      "default": 105,
+      "steps": [
+        95,
+        100,
+        105,
+        110,
+        115,
+        120
+      ]
+    },
+    {
       "key": "hudNudgeX",
       "label": "HUD horizontal offset",
       "type": "number",
@@ -1251,6 +1814,18 @@
       ]
     },
     {
+      "key": "clusterPauseInSport",
+      "label": "Pause cluster map in Sport",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "callsHudOnly",
+      "label": "Calls on HUD only (keep cluster map)",
+      "type": "bool",
+      "default": false
+    },
+    {
       "key": "mapHostMode",
       "label": "Full-screen CarPlay map host",
       "type": "choice",
@@ -1305,22 +1880,22 @@
     },
     {
       "key": "mapBezelFeather",
-      "label": "Bezel fade width",
+      "label": "Full-screen map edge fade width",
       "type": "choice",
       "default": "standard",
-      "reset": 8,
+      "reset": 5,
       "options": [
         [
           "smart_digits",
           "Tight fit ticks 26 px"
         ],
         [
-          "tight",
-          "Compact 36 px (wider map)"
-        ],
-        [
           "standard",
           "Standard 52 px (default)"
+        ],
+        [
+          "tight",
+          "Compact 36 px (wider map)"
         ],
         [
           "wide",
@@ -1333,15 +1908,8 @@
       ]
     },
     {
-      "key": "mapBezelFeatherAlpha",
-      "label": "Bezel fade opacity",
-      "type": "number",
-      "unit": "%",
-      "default": 50
-    },
-    {
       "key": "mapBezelFeatherCustomPx",
-      "label": "Custom map fade width",
+      "label": "Custom map edge fade width",
       "type": "number",
       "unit": "px",
       "default": 52,
@@ -1360,6 +1928,36 @@
         130,
         145,
         160
+      ]
+    },
+    {
+      "key": "mapBezelFeatherAlpha",
+      "label": "Bezel fade opacity",
+      "type": "number",
+      "unit": "%",
+      "default": 50,
+      "steps": [
+        1,
+        5,
+        10,
+        15,
+        20,
+        25,
+        30,
+        35,
+        40,
+        45,
+        50,
+        55,
+        60,
+        65,
+        70,
+        75,
+        80,
+        85,
+        90,
+        95,
+        100
       ]
     },
     {
@@ -1706,7 +2304,7 @@
       "label": "Turn card Y offset",
       "type": "number",
       "unit": "px",
-      "default": 0,
+      "default": 100,
       "steps": [
         -18,
         -10,
@@ -1715,6 +2313,7 @@
         20,
         40,
         80,
+        100,
         120
       ]
     },
@@ -1738,7 +2337,7 @@
       "label": "ETA capsule Y offset",
       "type": "number",
       "unit": "px",
-      "default": 0,
+      "default": 20,
       "steps": [
         -60,
         -40,
@@ -1746,6 +2345,42 @@
         0,
         20,
         40
+      ]
+    },
+    {
+      "key": "clusterCidLaneNudgeX",
+      "label": "Cluster lane bar X offset",
+      "type": "number",
+      "unit": "px",
+      "default": 0,
+      "steps": [
+        -400,
+        -200,
+        -80,
+        -30,
+        0,
+        30,
+        80,
+        200,
+        400
+      ]
+    },
+    {
+      "key": "clusterCidLaneNudgeY",
+      "label": "Cluster lane bar Y offset",
+      "type": "number",
+      "unit": "px",
+      "default": 20,
+      "steps": [
+        -500,
+        -200,
+        -80,
+        -30,
+        0,
+        20,
+        30,
+        60,
+        100
       ]
     },
     {
@@ -1826,31 +2461,27 @@
       "options": [
         [
           "turn_card",
-          "Top-center iOS turn card"
-        ],
-        [
-          "turn_card_text",
-          "Turn card text offset"
+          "Turn card"
         ],
         [
           "eta_pill",
-          "Bottom ETA capsule"
+          "ETA capsule"
+        ],
+        [
+          "cluster_cid_lane",
+          "Cluster lane bar"
         ],
         [
           "speed_overlay",
-          "Digital speed overlay"
+          "Digital speed"
         ],
         [
           "gear_d",
           "Gear display"
         ],
         [
-          "cluster_all",
-          "Cluster outer readouts"
-        ],
-        [
           "hud_all",
-          "HUD telemetry & nav"
+          "Cockpit+ HUD guidance"
         ]
       ]
     },

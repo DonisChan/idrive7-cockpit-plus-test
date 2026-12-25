@@ -105,9 +105,14 @@ function jsonMessage(obj) {
 }
 
 /* A frame message: u32 ref, u64 id, u16 rect count, rects, pixels. */
-function frameMessage(ref, id, rects, pixels) {
+function frameMessage(ref, id, rects, pixels, layer) {
+    // Allocate one immutable wire buffer. Never hand mutable image storage to the socket.
     const head = 14 + rects.length * 8;
-    const body = Buffer.alloc(head + pixels.length);
+    const bytes = rects.length ? layer.dirtyBytes : pixels.length;
+    const packet = Buffer.alloc(5 + head + bytes);
+    packet.writeUInt32LE(packet.length - 4, 0);
+    packet[4] = FRAME_T;
+    const body = packet.slice(5);
     body.writeUInt32LE(ref >>> 0, 0);
     body.writeUInt32LE(id % 0x100000000, 4);
     body.writeUInt32LE(Math.floor(id / 0x100000000), 8);
@@ -118,8 +123,19 @@ function frameMessage(ref, id, rects, pixels) {
         body.writeUInt16LE(r.w, 18 + i * 8);
         body.writeUInt16LE(r.h, 20 + i * 8);
     });
-    pixels.copy(body, head);
-    return message(FRAME_T, body);
+    if (!rects.length) pixels.copy(body, head);
+    else {
+        let dest = head;
+        for (const r of rects) {
+            const width = r.w * layer.bpp;
+            for (let y = 0; y < r.h; ++y) {
+                const start = ((r.y + y) * layer.iw + r.x) * layer.bpp;
+                pixels.copy(body, dest, start, start + width);
+                dest += width;
+            }
+        }
+    }
+    return packet;
 }
 
 /* A mesh message: u32 ref, part, vertices, indices, u8 mask, then the
@@ -190,6 +206,7 @@ class ClusterRender extends EventEmitter {
         this.timer = null;
         this.layers = new Map();     /* ref -> { kind, opts, uniforms, parts, binds, anims, image, dirty, whole } */
         this.nextRef = 1;
+        this.imageStats = { full: 0, partial: 0, bytes: 0, stalls: 0, maxPacket: 0 };
         this.pendingFrames = new Map();   /* ref -> frame message waiting for the socket */
         this.blocked = false;
         this.inbuf = Buffer.alloc(0);
@@ -275,7 +292,12 @@ class ClusterRender extends EventEmitter {
         [true, false].forEach((assets) => this.layers.forEach((l, ref) => {
             if (ClusterRender._late(l) !== canvases || (canvases && this._held(ref)) ||
                 (l.kind === 'asset' || l.kind === 'canvas' || l.kind === 'value' || l.kind === 'font') !== assets) return;
-            this._send(this._layerMsg(ref, l));
+            const create = this._layerMsg(ref, l);
+            if (l.opts.showAfterPixels && l.have && l.opts.visible) {
+                create.visible = 0;
+                l.pendingShow = true;
+            }
+            this._send(create);
                 if (l.edits.size) this._send({ op: 'edit', ref: ref, lines: Array.from(l.edits.values()).join('\n') });
                 l.hosts.forEach((m) => this._send(m));
                 l.parts.forEach((p) => {
@@ -396,23 +418,21 @@ class ClusterRender extends EventEmitter {
             if (this.blocked || (l.kind !== 'image' && l.kind !== 'asset') || !(l.whole || l.dirty.length) ||
                 this._held(ref)) return;
             const rects = l.whole ? [] : l.dirty;
-            let px;
-            if (l.whole) {
-                px = l.image;
-            } else {
-                const parts = [];
-                rects.forEach((r) => {
-                    for (let y = 0; y < r.h; y++) {
-                        const start = ((r.y + y) * l.iw + r.x) * l.bpp;
-                        parts.push(l.image.slice(start, start + r.w * l.bpp));
-                    }
-                });
-                px = Buffer.concat(parts);
-            }
+            const packet = frameMessage(ref, 0, rects, l.image, l);
+            const stats = this.imageStats;
+            if (l.whole) stats.full++; else stats.partial++;
+            stats.bytes += packet.length;
+            stats.maxPacket = Math.max(stats.maxPacket, packet.length);
             l.whole = false;
             l.dirty = [];
             l.dirtyBytes = 0;
-            if (!this.sock.write(frameMessage(ref, 0, rects, px))) this.blocked = true;
+            if (!this.sock.write(packet)) { this.blocked = true; stats.stalls++; }
+            // write(false) still queues the frame. The show must follow it on
+            // this socket, even if the next drain is delayed.
+            if (l.pendingShow) {
+                l.pendingShow = false;
+                this._send({ op: 'set', ref: ref, visible: 1 });
+            }
         });
         for (const ref of Array.from(this.pendingFrames.keys())) {
             if (this.blocked) break;
@@ -789,6 +809,13 @@ class ClusterRender extends EventEmitter {
         if (l.kind === 'effect') setLook(l.opts, opts);
         const m = { op: 'set', ref: ref };
         this._setFields(m, opts);
+        if (l.opts.showAfterPixels && opts.visible !== undefined) {
+            l.pendingShow = !!opts.visible && (l.whole || l.dirty.length > 0);
+            if (l.pendingShow) {
+                delete m.visible;
+                if (Object.keys(m).length === 2) return;
+            }
+        }
         own.forEach((k) => { if (opts[k] !== undefined) m[k] = opts[k]; });
         this._send(m);
     }

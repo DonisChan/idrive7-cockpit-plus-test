@@ -150,8 +150,24 @@ function verifyToolPackage(tgzPath) {
     }
   }
   for (const u of (comp.units || [])) {
-    const unitKey = `units/${u.name}`;
-    if (!entries.has(unitKey)) throw new Error(`Tool archive missing ${unitKey}`);
+    const uFrom = typeof u === 'string' ? u : (u.from || u.name);
+    const tarKey = `units/${uFrom}`;
+    if (!entries.has(tarKey)) throw new Error(`Tool archive missing ${tarKey}`);
+    if (u && typeof u === 'object' && u.sha256) {
+      const actualSha = sha256Buffer(entries.get(tarKey));
+      if (actualSha !== u.sha256) {
+        throw new Error(`SHA-256 mismatch for ${tarKey}: expected ${u.sha256}, got ${actualSha}`);
+      }
+    }
+  }
+  if (!Array.isArray(comp.enable) || comp.enable.length === 0) {
+    throw new Error('Tool component.json must include top-level enable[] entries for mgu-deploy');
+  }
+  const unitSet = new Set((comp.units || []).map((u) => (typeof u === 'string' ? u : u.name)));
+  for (const en of comp.enable) {
+    if (!en || !en.unit || !en.target || !unitSet.has(en.unit)) {
+      throw new Error(`Invalid top-level enable entry in tool component.json: ${JSON.stringify(en)}`);
+    }
   }
   return comp;
 }
@@ -159,21 +175,53 @@ function verifyToolPackage(tgzPath) {
 function buildToolArchive(py, outTgz) {
   const compPath = path.join(TOOL_DIR, 'component.json');
   const comp = JSON.parse(fs.readFileSync(compPath, 'utf8'));
-  comp.files = (comp.files || []).map((f) => {
-    const filePath = path.join(TOOL_DIR, 'files', f.path);
+  const requireNative = process.env.REQUIRE_NATIVE_VISION === '1';
+  const packedFiles = [];
+  let hasVisionBin = false;
+  for (const f of (comp.files || [])) {
+    const filePath = ['bmw_font.js', 'cjk_gothic.pack'].includes(f.path) ? path.join(APP_DIR, f.path) : path.join(TOOL_DIR, 'files', f.path);
     if (!fs.existsSync(filePath)) {
+      if (f.optional && !requireNative) {
+        continue;
+      }
       throw new Error(`Tool payload file missing: ${filePath}`);
     }
-    return {
+    if (f.path === 'cockpit-cid-vision') hasVisionBin = true;
+    packedFiles.push({
       path: f.path,
       mode: f.mode || '0644',
       sha256: sha256File(filePath)
-    };
-  });
+    });
+  }
+  comp.files = packedFiles;
+
+  const packedUnits = [];
   for (const u of (comp.units || [])) {
-    const unitPath = path.join(TOOL_DIR, 'units', u.name);
+    const uFrom = typeof u === 'string' ? u : (u.from || u.name);
+    const uName = typeof u === 'string' ? u : (u.name || u.from);
+    if (uName === 'cockpit-cid-vision.service' && !hasVisionBin && !requireNative) {
+      continue;
+    }
+    const unitPath = path.join(TOOL_DIR, 'units', uFrom);
     if (!fs.existsSync(unitPath)) {
       throw new Error(`Tool unit file missing: ${unitPath}`);
+    }
+    packedUnits.push({
+      name: uName,
+      from: uFrom,
+      sha256: sha256File(unitPath)
+    });
+  }
+  comp.units = packedUnits;
+  if (!hasVisionBin && !requireNative) {
+    if (Array.isArray(comp.enable)) {
+      comp.enable = comp.enable.filter((en) => en && en.unit !== 'cockpit-cid-vision.service');
+    }
+    if (Array.isArray(comp.recmgr)) {
+      comp.recmgr = comp.recmgr.filter((r) => r !== 'cockpit-cid-vision');
+    }
+    if (Array.isArray(comp.restart)) {
+      comp.restart = comp.restart.filter((r) => r !== 'cockpit-cid-vision.service');
     }
   }
 
@@ -192,7 +240,7 @@ function buildToolArchive(py, outTgz) {
     '    ti.gid = 0',
     '    tf.addfile(ti, io.BytesIO(comp_bytes))',
     '    for f in comp["files"]:',
-    '        src = os.path.join(tool_dir, "files", f["path"])',
+    '        src = os.path.join(sys.argv[4], f["path"]) if f["path"] in ("bmw_font.js", "cjk_gothic.pack") else os.path.join(tool_dir, "files", f["path"])',
     '        data = open(src, "rb").read()',
     '        fi = tarfile.TarInfo("files/" + f["path"].replace("\\\\", "/"))',
     '        fi.size = len(data)',
@@ -202,9 +250,10 @@ function buildToolArchive(py, outTgz) {
     '        fi.gid = 0',
     '        tf.addfile(fi, io.BytesIO(data))',
     '    for u in comp.get("units", []):',
-    '        src = os.path.join(tool_dir, "units", u["name"])',
+    '        u_from = u["from"] if isinstance(u, dict) else u',
+    '        src = os.path.join(tool_dir, "units", u_from)',
     '        data = open(src, "rb").read()',
-    '        ui = tarfile.TarInfo("units/" + u["name"])',
+    '        ui = tarfile.TarInfo("units/" + u_from.replace("\\\\", "/"))',
     '        ui.size = len(data)',
     '        ui.mode = 0o644',
     '        ui.mtime = 0',
@@ -215,7 +264,7 @@ function buildToolArchive(py, outTgz) {
 
   const res = childProcess.spawnSync(
     py.cmd,
-    [...py.args, '-c', pyScript, JSON.stringify(comp), TOOL_DIR, outTgz],
+    [...py.args, '-c', pyScript, JSON.stringify(comp), TOOL_DIR, outTgz, APP_DIR],
     { encoding: 'utf8' }
   );
   if (res.status !== 0) {

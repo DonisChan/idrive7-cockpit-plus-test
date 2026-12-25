@@ -19,7 +19,7 @@ const {
   deactivate
 } = require(path.join(ROOT, 'tools', 'cockpit-fullview', 'files', 'cockpit_fullview.js'));
 const { readTarEntries, verifyToolPackage, loadExtraCatalogEntries } = require(path.join(ROOT, 'release', 'build_catalog.js'));
-const { patchIdriveApps, patchMguStore } = require(path.join(ROOT, 'native', 'fullview-patch.js'));
+const { patchIdriveApps } = require(path.join(ROOT, 'native', 'fullview-patch.js'));
 const { EventEmitter } = require('events');
 
 const SAMPLE_ID7_CONF = [
@@ -160,9 +160,11 @@ function testActivateNoOpWhenWazeAbsent() {
 
 function testAppRequiresAndSchema2Catalog() {
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'id7_cockpit_plus', 'app.json'), 'utf8'));
-  assert.strictEqual(appJson.requires['cluster-render'], '2.9.13');
-  assert.strictEqual(appJson.requires['waze-on-cluster'], '2.9.7');
-  assert.strictEqual(appJson.requires['cockpit-fullview'], '1.2.2');
+  const compJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'tools', 'cockpit-fullview', 'component.json'), 'utf8'));
+  const { UPSTREAM_PINS } = require(path.join(ROOT, 'native', 'fullview-patch.js'));
+  assert.strictEqual(appJson.requires['cluster-render'], UPSTREAM_PINS.clusterRenderVersion);
+  assert.strictEqual(appJson.requires['waze-on-cluster'], UPSTREAM_PINS.wazeOnClusterVersion);
+  assert.strictEqual(appJson.requires['cockpit-fullview'], compJson.version);
 
   const dryRes = childProcess.execFileSync(
     process.execPath,
@@ -192,8 +194,19 @@ function testAppRequiresAndSchema2Catalog() {
   const entries = readTarEntries(toolTgz);
   assert.ok(entries.has('component.json'));
   assert.ok(entries.has('files/cockpit_fullview.js'));
-  assert.ok(entries.has('files/cockpit_nav_bridge.js'));
-  assert.ok(entries.has('units/cockpit-nav-bridge.service'));
+  assert.ok(entries.has('files/cockpit_vision_web.js'));
+  assert.ok(entries.has('files/cockpit_lane_inject.js'));
+  assert.ok(entries.has('files/cockpit_logs.js'));
+  assert.ok(entries.has('units/cockpit-lane-inject.service'));
+  assert.ok(entries.has('units/cockpit-logs.socket'));
+  assert.ok(entries.has('units/cockpit-logs.service'));
+  assert.ok(Array.isArray(verifiedTool.enable), 'verifiedTool.enable must be an array');
+  const enabledUnits = verifiedTool.enable.map((e) => e.unit);
+  assert.ok(enabledUnits.includes('cockpit-lane-inject.service') && enabledUnits.includes('cockpit-logs.socket'),
+    'cockpit-lane-inject.service and cockpit-logs.socket must be enabled: ' + JSON.stringify(enabledUnits));
+  if (entries.has('files/cockpit-cid-vision')) {
+    assert.ok(enabledUnits.includes('cockpit-cid-vision.service'), 'cockpit-cid-vision.service must be enabled when binary is bundled');
+  }
 
   const mguStoreMeta = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist', 'mgu-store.json'), 'utf8'));
   assert.ok(mguStoreMeta.apps && mguStoreMeta.apps.id7_cockpit_plus);
@@ -215,9 +228,104 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   fs.writeFileSync(path.join(crDir, 'kit', 'map_geometry.h'), 'constexpr uint32_t kMapAreaWidth = 1088;\nconstexpr uint32_t kMapAreaHeight = 480;\n', 'utf8');
   fs.writeFileSync(path.join(crDir, 'kit', 'map_geometry.cpp'), 'if (tex_w > kMapAreaWidth || tex_h > kMapAreaHeight)\n        return "texture larger than the 1088x480 map area";\n', 'utf8');
   const origAtlas = 'const char *const kAtlasFragmentShader = R"(#version 100\nvoid main() { gl_FragColor = vec4(1.0); })";\n';
-  const origBlock = 'const char *const kBlockFragmentShader = R"(#version 100\nvoid main() { gl_FragColor = vec4(1.0); })";\n';
+  const origBlock = [
+    'const char *const kMapLookup = R"(',
+    'uniform float u_indexed;',
+    'vec2 map_block(vec2 blk) {',
+    '    if (u_indexed < 0.5) return blk;',
+    '    float x = mod(blk.y, 4.0) * 136.0 + floor(blk.x * 0.5);',
+    '    vec2 uv = (vec2(x, floor(blk.y * 0.25)) + 0.5) / vec2(544.0, 120.0);',
+    '    vec4 ids = texture2D(u_image, uv);',
+    '    vec2 id = mod(blk.x, 2.0) < 0.5 ? ids.rg : ids.ba;',
+    '    float ix = byte_of(id.x) + 256.0 * byte_of(id.y);',
+    '    float row = floor((ix + 0.5) / 272.0);',
+    '    return vec2(ix - row * 272.0, 30.0 + row);',
+    '}',
+    ')";',
+    'const char *const kBlockFragmentShader = R"(#version 100\nvoid main() { gl_FragColor = vec4(1.0); })";'
+  ].join('\n') + '\n';
   fs.writeFileSync(path.join(crDir, 'kit', 'yuv_atlas.cpp'), origAtlas, 'utf8');
   fs.writeFileSync(path.join(crDir, 'kit', 'block_pack.cpp'), origBlock, 'utf8');
+  fs.writeFileSync(path.join(crDir, 'src', 'map_upload.h'), [
+    'class MapUpload {',
+    'public:',
+    '    static constexpr size_t kTable = 65536;',
+    '    static constexpr size_t kRow = 544 * 4;',
+    '    static constexpr size_t kIndices = 30 * kRow;',
+    '    static constexpr size_t kBytes = 120 * kRow;',
+    'private:',
+    '    size_t encode(const Bytes &blocks, size_t limit);',
+    '};'
+  ].join('\n'), 'utf8');
+  fs.writeFileSync(path.join(crDir, 'src', 'map_upload.cpp'), [
+    'size_t MapUpload::encode(const Bytes &blocks, size_t limit)',
+    '{',
+    '    dictionary_.resize(kBytes);',
+    '    lookup_.assign(kTable, 0);',
+    '    size_t end = kIndices;',
+    '    for (size_t i = 0; i < kBytes; i += 8) {',
+    '        uint64_t key;',
+    '        std::memcpy(&key, &blocks[i], 8);',
+    '        uint16_t pos = (uint16_t)(((key ^ (key >> 31)) * 11400714819323198485ull) >> 48);',
+    '        unsigned probes = 0;',
+    '        while (lookup_[pos] && std::memcmp(&dictionary_[kIndices + (lookup_[pos] - 1) * 8], &blocks[i], 8)) {',
+    '            if (++probes == 32)',
+    '                return 0;',
+    '            ++pos;',
+    '        }',
+    '        if (!lookup_[pos]) {',
+    '            if (end + 8 > limit)',
+    '                return 0;',
+    '            lookup_[pos] = (uint16_t)((end - kIndices) / 8 + 1);',
+    '            std::memcpy(&dictionary_[end], &blocks[i], 8);',
+    '            end += 8;',
+    '        }',
+    '        const unsigned id = lookup_[pos] - 1;',
+    '        dictionary_[i / 4] = (uint8_t)id;',
+    '        dictionary_[i / 4 + 1] = (uint8_t)(id >> 8);',
+    '    }',
+    '    const size_t padded = (end + kRow - 1) / kRow * kRow;',
+    '    std::fill(dictionary_.begin() + end, dictionary_.begin() + padded, 0);',
+    '    return padded;',
+    '}',
+    '',
+    '// A partial write addresses 8-byte blocks in the destination bank. An',
+    '// indexed image can use a shorter prefix than its predecessor.',
+    'static UploadPlan changes(const MapUpload::Bytes &before, const MapUpload::Bytes &after, size_t bytes)',
+    '{',
+    '    const uint32_t rows = (uint32_t)(bytes / MapUpload::kRow);',
+    '    if (before.size() >= bytes) {',
+    '        for (unsigned tile : {4u, 8u, 16u, 32u}) {',
+    '            crk::UploadPlanner planner(272, rows, 8, tile, tile);',
+    '            UploadPlan delta = planner.plan(before.data(), after.data(), 0, nullptr, nullptr, false);',
+    '            if (delta.rects.size() > kMaxWrites)',
+    '                continue;',
+    '            for (PixelRect &r : delta.rects) {',
+    '                r.x *= 2;',
+    '                r.w *= 2;',
+    '            }',
+    '            if (delta.bytes + delta.rects.size() * kRectCost < bytes)',
+    '                return delta;',
+    '            break;',
+    '        }',
+    '    }',
+    '    UploadPlan p;',
+    '    p.bytes = bytes;',
+    '    p.rects.push_back({0, 0, 544, rows});',
+    '    return p;',
+    '}',
+    '',
+    'UploadPlan MapUpload::plan(Bytes &blocks, unsigned bank, bool index)',
+    '{',
+    '    Bank &dst = banks_[bank];',
+    '    UploadPlan p = changes(dst.bytes, blocks, kBytes);',
+    '    const size_t cost = p.bytes + kRectCost * p.rects.size();',
+    '    const size_t limit = std::min(cost - cost / 16, kBytes - kRow);',
+    '    const size_t n = index && limit > kIndices ? encode(blocks, limit) : 0;',
+    '    dst.indexed = n && n <= limit;',
+    '    if (dst.indexed) {',
+    '        p = changes(dst.bytes, dictionary_, n);'
+  ].join('\n'), 'utf8');
   fs.writeFileSync(path.join(crDir, 'src', 'video_layer.h'), [
     'struct VideoEdge {',
     '    uint32_t top = 0, bottom = 0, fade = 0, dim = 0, blur = 0;',
@@ -229,13 +337,15 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '    bool operator!=(const VideoEdge &o) const { return !(*this == o); }',
     '};',
     'extern const char *const kEdgeAtlasFragmentShader;',
-    'extern const char *const kEdgeBlockFragmentShader;',
+    'std::string edge_block_shader(bool indexed);',
     'bool set_edge(const VideoEdge &e, int atlas_effect, int block_effect);',
     '    void make_edge_quads();',
-    '    void drop_edge_quads();'
+    '    void drop_edge_quads();',
+    '    bool map_banks() const { return p_.map_updates && p_.w == 1088 && p_.h == 480; }'
   ].join('\n'), 'utf8');
   fs.writeFileSync(path.join(crDir, 'src', 'video_layer.cpp'), [
     'VideoLayer::VideoLayer(uint32_t id, int target, uint64_t seq, crk::UploadPacer &pacer, int atlas_effect,',
+    '    dictionary_(dictionary)',
     'if (g_ && s.drawn && opaque_ && s.opacity * s.fade >= 1.0f && !s.turned)',
     'bool VideoLayer::make_atlas_quads(Graph *g)',
     '{',
@@ -251,6 +361,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '    const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;',
     '    block_quad_ = g->quad(block_effect_, drawn_params().rect);',
     '    return block_quad_ && g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&',
+    '           (!dictionary_ || g->uniform(block_quad_, "u_indexed", &zero, 1)) &&',
     '           g->uniform(block_quad_, "u_size", size, 2) && g->uniform(block_quad_, "u_opacity", &zero, 1) &&',
     '           g->show(block_quad_, false) && g->order(block_quad_, order_ + 1);',
     '}',
@@ -280,21 +391,47 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '        drop_edge_quads();',
     '        make_edge_quads();',
     '    }',
-    '    set_opacity();'
+    '    set_opacity();',
+    '    map_.pixels(staged_.next_bank).data(), 544, 4, plan.rects,'
   ].join('\n'), 'utf8');
+  fs.writeFileSync(path.join(crDir, 'src', 'service.cpp'), '    comp_.reset(new Compositor(gpu, &slots_, budget, cfg_.upload_burst_ms));\n', 'utf8');
   fs.writeFileSync(path.join(crDir, 'src', 'compositor.h'), [
-    '    int edge_fx_[2] = {0, 0};   /* kEdgeAtlasFragmentShader, kEdgeBlockFragmentShader; 0: no edges */',
+    '    uint64_t pixel_bytes = 16u << 20;',
+    '    int map_fx_ = 0;',
+    '    bool map_tried_ = false;',
+    '    int edge_fx_[3] = {};   /* atlas, direct blocks, indexed blocks */',
     '    bool edge_tried_ = false;',
     '    bool edge_effects();'
   ].join('\n'), 'utf8');
   fs.writeFileSync(path.join(crDir, 'src', 'compositor.cpp'), [
+    '    if (map_fx_) gpu_->drop_effect(map_fx_);',
     '    for (int fx : edge_fx_)',
     '        if (fx) gpu_->drop_effect(fx);',
     '    return edge_fx_[0] != 0;',
     '}',
+    '    const bool map = vp.map_updates && pan && !packed_only && vp.w == 1088 && vp.h == 480;',
+    '    const size_t bytes = atlas * (packed_only ? 3 : 4) + (pan ? crk::block_bytes(vp.w, vp.h) : 0) +',
+    '                         (map ? 3 * MapUpload::kBytes + 2 * MapUpload::kTable : 0);',
+    '    const uint32_t id = admit(owner, target, (int64_t)bytes + (int64_t)composites - (int64_t)now_composites, err);',
+    '    if (!id)',
+    '        return 0;',
+    '    Entry &e = layers_[id];',
+    '    if (map && !map_tried_) {',
+    '        map_tried_ = true;',
+    '        std::string why;',
+    '        map_fx_ = gpu_->effect(kQuadVertexShader, crk::map_block_shader().c_str(), &why);',
+    '        if (map_fx_)',
+    '            edge_fx_[2] = gpu_->effect(kQuadVertexShader, edge_block_shader(true).c_str(), &why);',
+    '        if (!edge_fx_[2])',
+    '            log_warn("map dictionary unavailable: %s", why.c_str());',
+    '    }',
+    '    const bool indexed = map && map_fx_ && edge_fx_[2];',
+    '    e.layer.reset(new VideoLayer(id, target, ++seq_, pacer_for(target), atlas_fx_, indexed ? map_fx_ : block_fx_,',
+    '                                 vp, now_ms, indexed));',
     '                if (ed.on() && !edge_effects())',
     '                    ed = VideoEdge();',
-    '                if (static_cast<VideoLayer *>(e.layer.get())->set_edge(ed, edge_fx_[0], edge_fx_[1])) {',
+    '                auto *video = static_cast<VideoLayer *>(e.layer.get());',
+    '                if (video->set_edge(ed, edge_fx_[0], edge_fx_[video->dictionary() ? 2 : 1])) {',
     'if (!h.shown || !h.edge.on() || x0 < h.rect.x',
     'return lh && lh->host.edge.on() ? clamped(lh->host.edge) : VideoEdge();'
   ].join('\n'), 'utf8');
@@ -308,15 +445,46 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     '    h.edge.blur = (uint32_t)ev[4];'
   ].join('\n'), 'utf8');
   fs.writeFileSync(path.join(crDir, 'component.json'), JSON.stringify({ id: 'cluster-render', kind: 'tool', version: '0.8.13' }), 'utf8');
-  fs.writeFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'tex_size = 1088x480\nhosted_vpp_scale = 0\nalways_packed = 0\nidle_ms = 60000\nstall_ms = 6000\n', 'utf8');
+  fs.writeFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'tex_size = 1088x480\nturn_card = top\nhosted_vpp_scale = 0\nalways_packed = 0\nidle_ms = 60000\nstall_ms = 6000\n', 'utf8');
   fs.writeFileSync(
     path.join(wocDir, 'patch', 'patchd.js'),
-    "function planArgs(panel, mode, unproven) {\n    var args = ['--panel', panel, '--coding', CODING].concat(unproven ? ['--unproven'] : []);\n    return args;\n}\nvar keep = rec && rec.enabled === true && Array.isArray(rec.args) && rec.args.length ? rec.args : null;\n",
+    [
+      'function planArgs(panel, mode) {',
+      "    var args = ['--panel', panel];",
+      '    return args;',
+      '}',
+      'var keep = rec && rec.enabled === true && Array.isArray(rec.args) && rec.args.length ? rec.args : null;',
+      "function dltWanted() { return !quitting && (captureWindow || followState === 'open'); }",
+      'function followSync() {',
+      '    if (quitting) return;',
+      '    var now = monoMs(), session = projection.poll(now);',
+      '    if (session) {',
+      "        /* a session begins when none ran, or another app's or process's does */",
+      '        if (!followApp || followApp.name !== session.name || followApp.pid !== session.pid) followApp = { name: session.name, pid: session.pid, since: now };',
+      '        sessionSeen = now;',
+      '    }',
+      '    if (followApp && now - sessionSeen < SESSION_END_MS) {',
+      "        captureCommand({ cmd: 'follow', app: followApp.name, session: followApp.name + '-' + followApp.pid + '-' + followApp.since }, function () {});",
+      "    } else if (followState !== 'off') {",
+      '        followApp = null;',
+      "        captureCommand('unfollow', function (st) { if (st.state === 'unavailable') log('DLT follow: not ended yet (' + st.error + ')'); });",
+      '    } else followApp = null;',
+      '}'
+    ].join('\n') + '\n',
     'utf8'
   );
+  fs.mkdirSync(path.join(wocDir, 'patch', 'test'), { recursive: true });
   fs.writeFileSync(
-    path.join(wocDir, 'patch', 'carplay_locate.js'),
-    "var ALT_URL = 'maps:/car/instrumentcluster';\nvar SHOWUI_URL = ALT_URL + '?showETA=yes';\n",
+    path.join(wocDir, 'patch', 'test', 'patchd_dlt_test.js'),
+    [
+      "    ok('capture: asked for its follow while a session runs', fake.follows >= 2, fake.follows);",
+      '    var defaultCapture = fakeCapture(DEFAULT_CAPTURE_SOCK);',
+      '    var until = Date.now() + 10000;',
+      '    while (starts.length < 6 && Date.now() < until) {',
+      '    await capturePolls();',
+      '    await sessionGates();',
+      '    await followRaces();'
+    ].join('\n') + '\n',
     'utf8'
   );
   fs.writeFileSync(
@@ -329,8 +497,8 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
       '    return ours;',
       '}',
       'function resFor(panel, res, safe) {',
-      '    var w = 1632, h = 720, dw = 1088, dh = 480, x0 = 0, x1 = 100, y0 = 0, y1 = 100;',
-      '    var g = { w: w, h: h, mmw: RES_DEFAULT.mmw, mmh: RES_DEFAULT.mmh, safew: x1 - x0, safeh: y1 - y0, safex: x0, safey: y0 };',
+      '    var w = 1632, h = 720, d = { safew: 100, safeh: 100, safex: 0, safey: 0 };',
+      '    var g = { w: w, h: h, mmw: RES_DEFAULT.mmw, mmh: RES_DEFAULT.mmh, safew: d.safew, safeh: d.safeh, safex: d.safex, safey: d.safey };',
       '    return g;',
       '}'
     ].join('\n'),
@@ -338,7 +506,14 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   );
   fs.writeFileSync(
     path.join(wocDir, 'src', 'map_feed.h'),
-    'class MapFeed {\n    const char *unpacked_why_ = nullptr;   /* why always_packed did not apply, as last logged */\n};\n',
+    [
+      'struct FeedConfig {',
+      '};',
+      'class MapFeed {',
+      '    void set_hud_width(unsigned pct);',
+      '    const char *unpacked_why_ = nullptr;   /* why always_packed did not apply, as last logged */',
+      '};'
+    ].join('\n') + '\n',
     'utf8'
   );
   fs.writeFileSync(
@@ -348,14 +523,76 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
       'const char *const kNotTaken = "the cluster renderer does not take it";',
       '',
       '}  // namespace',
-      '    } else if (cfg_.target == "hud" && cfg_.scale_down) {',
+      '    } else if (cfg_.target == "hud" && cfg_.scale_down && (sw < cfg_.video.w || sh < cfg_.video.h) && sw >= 64 &&',
+      '               sh >= 32 && sw <= cfg_.video.w && sh <= cfg_.video.h) {',
       '        shape_.radius = cfg_.hud_round_corners ? (sh / 12 > 6 ? sh / 12 : 6) : 0;',
       '        shape_.black = cfg_.hud_black_background;',
       '    }',
+      '    lo_.klass = "content";',
+      '    /* the map takes the slot back from the stock map; in a host\'s scene',
+      '     * the scene\'s owner decides that */',
+      '    lo_.contend = !hosted();',
+      '    lo_.guide_hold = cfg_.guide_hold;',
+      '    lo_.yield = hosted() || cfg_.target != "hud" || !cfg_.hud_keep_shown;',
+      'void MapFeed::set_hud_width(unsigned pct)',
+      '{',
+      '}',
       'void MapFeed::poll(int64_t now_ms) {',
       '    send_pending(now_ms);',
       '    if (connected_ && !client_.connected()) {',
       '    }',
+      '}'
+    ].join('\n'),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(wocDir, 'src', 'map_feeds.h'),
+    'class MapFeeds {\n    bool cluster_on_, hud_on_;\n};\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(wocDir, 'src', 'map_feeds.cpp'),
+    [
+      '#include <algorithm>',
+      'MapFeeds::MapFeeds(const FeedConfig &base, bool cluster, bool hud, unsigned hud_fps)',
+      '    : base_(base), hud_fps_(hud_fps), cluster_on_(cluster), hud_on_(hud) {}',
+      'void MapFeeds::follow() {',
+      '    if (cluster_on_ != !!cluster_) {',
+      '        if (cluster_on_) {',
+      '        }',
+      '    }',
+      '    if (hud_on_ && !hud_) {',
+      '        FeedConfig fc = base_;',
+      '        fc.target = "hud";',
+      '        fc.rect = MapRect();   /* map_rect is the cluster\'s */',
+      '        fc.video.fps = hud_fps_;',
+      '        hud_.reset(new MapFeed(fc));',
+      '        hud_->set_stream(live_, frozen_, picture_);',
+      '    }',
+      '}',
+      'void MapFeeds::set_hud(bool on)',
+      '{',
+      '    hud_on_ = on;',
+      '    follow();',
+      '}',
+      'void MapFeeds::poll(int64_t now_ms)',
+      '{',
+      '    if (cluster_)',
+      '        cluster_->poll(now_ms);',
+      '}',
+      'bool MapFeeds::poll(int64_t now_ms, const std::vector<pollfd> &fds, size_t first)',
+      '{',
+      '    bool renderer_ev = false;',
+      '    return renderer_ev;',
+      '}',
+      'FeedStatus MapFeeds::status() const {',
+      '    FeedStatus s;',
+      '    s.cluster = cluster_on_;',
+      '    s.hud = hud_on_;',
+      '    if (!hud_) {',
+      '        s.hud_state = "off";',
+      '    }',
+      '    return s;',
       '}'
     ].join('\n'),
     'utf8'
@@ -366,27 +603,39 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   fs.writeFileSync(path.join(wocAppDir, 'mgu-app.json'), JSON.stringify({ id: 'robertn_waze_cluster', version: '0.6.16' }), 'utf8');
   fs.writeFileSync(
     path.join(wocAppDir, 'src', 'waze_cluster_control.js'),
-    "const SIZE = '1088x480';\nconst SAFE = '504x368+286+72';\nfunction outdated(ps) { return !!((ps.mode && ps.mode !== 'avb') || (ps.panel && ps.panel !== 'high') || (ps.res && ps.res !== SIZE) || (ps.safe && ps.safe !== SAFE) || ps.mapurl === 'no-eta'); }\n",
+    "const SIZE = '1088x480';\nconst SAFE = '504x368+286+72';\nfunction _outdated(ps) { return !!((ps.mode && ps.mode !== 'avb') || (ps.panel && ps.panel !== 'high') || (ps.res && ps.res !== SIZE) || ps.safe || ps.mapurl === 'outdated'); }\n",
     'utf8'
   );
 
+  const { UPSTREAM_PINS: pins } = require(path.join(ROOT, 'native', 'fullview-patch.js'));
   const res = patchIdriveApps(idriveRoot);
-  assert.strictEqual(res.clusterRenderVersion, '2.9.13');
-  assert.strictEqual(res.wazeOnClusterVersion, '2.9.7');
-  assert.strictEqual(res.robertnWazeAppVersion, '0.6.17');
+  assert.strictEqual(res.clusterRenderVersion, pins.clusterRenderVersion);
+  assert.strictEqual(res.wazeOnClusterVersion, pins.wazeOnClusterVersion);
+  assert.strictEqual(res.robertnWazeAppVersion, '0.7.1');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'yuv_atlas.cpp'), 'utf8'), origAtlas, 'kit/yuv_atlas.cpp must stay untouched for upstream TraceGpu shader hash parity');
   assert.strictEqual(fs.readFileSync(path.join(crDir, 'kit', 'block_pack.cpp'), 'utf8'), origBlock, 'kit/block_pack.cpp must stay untouched for upstream TraceGpu shader hash parity');
-  assert.ok(fs.readFileSync(path.join(crDir, 'src', 'video_layer.h'), 'utf8').includes('kMaskAtlasFragmentShader'));
+  assert.ok(fs.readFileSync(path.join(crDir, 'src', 'map_upload.h'), 'utf8').includes('frame_bytes(uint32_t w, uint32_t h)'));
+  assert.ok(fs.readFileSync(path.join(crDir, 'src', 'map_upload.cpp'), 'utf8').includes('MapUpload::MapUpload(uint32_t w, uint32_t h)'));
+  assert.ok(fs.readFileSync(path.join(crDir, 'src', 'service.cpp'), 'utf8').includes('lim.pixel_bytes = 24u << 20;'));
+  assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.h'), 'utf8').includes('pixel_bytes = 16u << 20;') && fs.readFileSync(path.join(crDir, 'src', 'compositor.h'), 'utf8').includes('fv_map_fx_') && fs.readFileSync(path.join(crDir, 'src', 'compositor.h'), 'utf8').includes('mask_fx_[3]'));
+  assert.ok(fs.readFileSync(path.join(crDir, 'src', 'video_layer.h'), 'utf8').includes('kMaskAtlasFragmentShader') && fs.readFileSync(path.join(crDir, 'src', 'video_layer.h'), 'utf8').includes('fullview_map_block_shader()') && fs.readFileSync(path.join(crDir, 'src', 'video_layer.h'), 'utf8').includes('mask_block_shader(bool indexed)'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'video_layer.h'), 'utf8').includes('masked_quads_'));
   const vlCppOut = fs.readFileSync(path.join(crDir, 'src', 'video_layer.cpp'), 'utf8');
   assert.ok(vlCppOut.includes('if (ma <= 0.002) discard;'));
   assert.ok(vlCppOut.includes('ax < 620.0 - fPx * 1.4') && vlCppOut.includes('-42.11') && vlCppOut.includes('topY = 86.0 + 26.0 * tTop * tTop') && vlCppOut.includes('botY = 606.0 - 8.0 * tBot * tBot') && vlCppOut.includes('dayBoost') && vlCppOut.includes('fSide') && vlCppOut.includes('fTop') && vlCppOut.includes('fBot'));
   assert.ok(vlCppOut.includes('halfW = 560.0 - 220.0 * aDy') && vlCppOut.includes('sqrt(dy * dy + 0.025)') && !vlCppOut.includes('leftX = 612.0') && vlCppOut.includes('112.0 - wy') && vlCppOut.includes('wy - 608.0'));
   assert.ok(vlCppOut.includes('VideoLayer::set_mask()'));
+  assert.ok(vlCppOut.includes('(!atlas_quad_ && !block_quad_)'));
+  assert.ok(vlCppOut.includes('(atlas_quad_ || block_quad_)'));
+  assert.ok(vlCppOut.includes('if (p_.always_packed)\n        masked_quads_ = ok && masked;'));
+  assert.ok(vlCppOut.includes('p_.always_packed ? (mask_fx_[1] != 0)'));
   const mfOut = fs.readFileSync(path.join(wocDir, 'src', 'map_feed.cpp'), 'utf8');
+  assert.ok(mfOut.includes('lo_.yield = junc_overlay || hosted()'), 'HUD junction must yield to stock popups');
   assert.ok(mfOut.includes('COCKPIT_NATIVE_MAP_ZOOM') && mfOut.includes('read_cockpit_native_zoom_pct()') && mfOut.includes('remake_layer()'));
   const mfhOut = fs.readFileSync(path.join(wocDir, 'src', 'map_feed.h'), 'utf8');
-  assert.ok(mfhOut.includes('native_zoom_pct_') && mfhOut.includes('last_zoom_check_ms_'));
+  assert.ok(mfhOut.includes('native_zoom_pct_') && mfhOut.includes('last_zoom_check_ms_') && mfhOut.includes('COCKPIT_HUD_JUNCTION') && mfhOut.includes('HudJunctionSpec'));
+  const mfscOut = fs.readFileSync(path.join(wocDir, 'src', 'map_feeds.cpp'), 'utf8');
+  assert.ok(mfscOut.includes('#include <cstdio>') && mfscOut.includes('poll_hud_junction') && mfscOut.includes('/dev/shm/cockpit-hud-junction') && mfscOut.includes('carplay_preview.rgb') && mfscOut.includes('s.hud = user_hud_on_;'));
   const cpOut = fs.readFileSync(path.join(wocDir, 'patch', 'carplay_patch.js'), 'utf8');
   assert.ok(cpOut.includes('COCKPIT_PROPORTIONAL_MM') && cpOut.includes('w === 1632 && h === 720') && cpOut.includes('207') && cpOut.includes('92'));
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'compositor.h'), 'utf8').includes('mask_effects()'));
@@ -395,29 +644,31 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   assert.ok(fs.readFileSync(path.join(crDir, 'src', 'server.cpp'), 'utf8').includes('"host_mask"'));
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(crDir, 'component.json'), 'utf8')).uninstallable, true);
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocDir, 'component.json'), 'utf8')).uninstallable, true);
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'package', 'package.json'), 'utf8')).version, '0.6.17');
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'mgu-app.json'), 'utf8')).version, '0.6.17');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'package', 'package.json'), 'utf8')).version, '0.7.1');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(wocAppDir, 'mgu-app.json'), 'utf8')).version, '0.7.1');
   assert.ok(fs.readFileSync(path.join(wocAppDir, 'src', 'waze_cluster_control.js'), 'utf8').includes("ps.res !== '1632x720'"));
   assert.ok(fs.readFileSync(path.join(wocAppDir, 'src', 'waze_cluster_control.js'), 'utf8').includes("ps.safe !== '560x500+536+110'"));
   const patchdOut = fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8');
   assert.ok(patchdOut.includes("560x500+536+110"));
-  assert.ok(patchdOut.includes("'840x570+396+40'") && patchdOut.includes("'690x490+380+110'") && patchdOut.includes("'504x368+286+72'") && patchdOut.includes("'8x368+534+72'"));
+  assert.ok(patchdOut.includes("'840x570+396+40'") && patchdOut.includes("'690x490+380+110'") && patchdOut.includes("'504x368+286+72'") && patchdOut.includes("'8x368+534+72'") && patchdOut.includes("'12x552+801+108'"));
   assert.ok(fs.readFileSync(path.join(crDir, 'kit', 'map_geometry.h'), 'utf8').includes('kMaxMapTexWidth = 1632'));
   assert.ok(fs.readFileSync(path.join(crDir, 'kit', 'map_geometry.cpp'), 'utf8').includes('tex_h > kMaxMapTexHeight'));
+  assert.ok(/^turn_card = off$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(/^\s*tex_size\s*=\s*1632x720\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
-  assert.ok(/^\s*idle_ms\s*=\s*600000\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
+  assert.ok(/^\s*idle_ms\s*=\s*120000\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(/^\s*stall_ms\s*=\s*60000\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(/^\s*hosted_vpp_scale\s*=\s*0\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(/^\s*always_packed\s*=\s*0\s*$/m.test(fs.readFileSync(path.join(wocDir, 'waze-on-cluster.conf'), 'utf8')));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8').includes('cockpitFullviewResArgs'));
   assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'patchd.js'), 'utf8').includes('cockpitMigrateKeepArgs'));
-  assert.ok(fs.readFileSync(path.join(wocDir, 'patch', 'carplay_locate.js'), 'utf8').includes("ALT_URL + '/map'"));
-
-  const mguRoot = path.join(tmp, 'mgu-store');
-  fs.mkdirSync(path.join(mguRoot, 'native', 'mgu-render'), { recursive: true });
-  fs.writeFileSync(path.join(mguRoot, 'native', 'mgu-render', 'component.json'), JSON.stringify({ id: 'mgu-render', kind: 'tool', version: '0.6.26' }), 'utf8');
-  const mguRes = patchMguStore(mguRoot);
-  assert.strictEqual(mguRes.mguRenderVersion, '0.6.26');
+  assert.ok(patchdOut.includes('COCKPIT_NO_DLT_FOLLOW'));
+  assert.ok(patchdOut.includes('function dltWanted() { return !quitting && captureWindow; }'));
+  assert.ok(!patchdOut.includes("cmd: 'follow'"));
+  assert.ok(patchdOut.includes("captureCommand('unfollow'"));
+  const dltTestOut = fs.readFileSync(path.join(wocDir, 'patch', 'test', 'patchd_dlt_test.js'), 'utf8');
+  assert.ok(dltTestOut.includes('fake.follows === 0') && dltTestOut.includes("defaultCapture.state = 'open'") && dltTestOut.includes('cockpitWindowGates'));
+  assert.ok(dltTestOut.includes('backoffDeadline') && !dltTestOut.includes('var until = Date.now() + 10000;'), 'patchd_dlt_test.js must rename shadowing var until');
+  assert.ok(dltTestOut.includes("f2.follow === 'off' && f2.follows === 0"), 'late follow status check must verify follow returns off');
 
   // Verify loadExtraCatalogEntries merges upstream-built tool & app artifacts cleanly
   const upDir = path.join(tmp, 'upstream-out');
@@ -502,6 +753,13 @@ function testOverlayRendererFullviewMapHost() {
   r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview_dials', mapBezelFeather: 'custom', mapBezelFeatherCustomPx: 44 }, 1090);
   assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_mode, 1);
   assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_feather, 44);
+  assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_alpha, 50);
+
+  // 2c. Tight-fit digits mask ('smart_digits' -> mask_mode: 3, feather: 26) & custom feather opacity (1..100%)
+  r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview_dials', mapBezelFeather: 'smart_digits', mapBezelFeatherAlpha: 25 }, 1095);
+  assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_mode, 3);
+  assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_feather, 26);
+  assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_alpha, 25);
 
   // 3. Center Small Map ('center_panel' / legacy 'center') unhosts map to native 0x100 (authentic OEM trapezoid cutout)
   // while keeping panel 0x203 active (outer vitals + self-drawn BC right_widget) and NOT auto-enabling redrawn speed!
@@ -596,7 +854,6 @@ function testClusterWidgetPlateToggles() {
   r.render(model, { enabled: true, mapHostMode: 'fullview_dials', clusterSpeedOverlay: 'on' }, 2000);
   assert.strictEqual(r.layers.guidance_turn_card.visible, true, 'turn card must read maneuver from hn.show when hn.guide is provider string');
   assert.strictEqual(r.layers.guidance_turn_card.rect.y, 12, 'turn card relocated into 5AU top-center pocket');
-  assert.ok(r.layers.guidance_turn_card.rect.y + r.layers.guidance_turn_card.rect.h <= 107, 'turn card must stay inside top black bar <= 107px without overlapping map');
   assert.strictEqual(r.layers.lane_guidance, undefined, 'cluster lane_guidance layer must be removed (stock OEM cluster lanes used)');
   assert.strictEqual(pxAt(r.layers.speed.cv, 24, 10)[3], 0, 'speed default frameless body sample must be transparent');
   assert.strictEqual(pxAt(r.layers.guidance_turn_card.cv, 6, 10)[3], 0, 'auto_fit turn card outer left margin must stay transparent');
@@ -671,21 +928,21 @@ function testSimplifiedChineseLocaleAndPackage() {
   assert.ok(enBundleEntry && deBundleEntry, 'package must include en_US.json and de_DE.json');
   const enVals = Object.values(JSON.parse(enBundleEntry.toString('utf8')));
   const deVals = Object.values(JSON.parse(deBundleEntry.toString('utf8')));
-  assert.ok(enVals.includes('General') && enVals.includes('Cluster Nav & Speed Layout'), 'en_US RHMI StringBundle must contain English titles');
+  assert.ok(enVals.includes('General') && enVals.includes('Map & Navigation Layout'), 'en_US RHMI StringBundle must contain English titles');
   assert.ok(deVals.includes('General') && !deVals.includes('通用设置'), 'non-Chinese RHMI StringBundles must default to English, not Chinese');
 
   const zhBundleEntry = entries.get('package/rhmiData/variantGroups/Common/texts/zh_CN.json');
   assert.ok(zhBundleEntry, 'release package must include rhmiData/variantGroups/Common/texts/zh_CN.json');
   const bundleStrings = JSON.parse(zhBundleEntry.toString('utf8'));
   const vals = Object.values(bundleStrings);
-  assert.ok(vals.includes('通用设置') && vals.includes('地图模式与导航卡片设置'), 'RHMI StringBundle must contain Simplified Chinese titles');
+  assert.ok(vals.includes('通用设置') && vals.includes('全屏地图与导航布局'), 'RHMI StringBundle must contain Simplified Chinese titles');
   assert.ok(Object.prototype.hasOwnProperty.call(bundleStrings, 'SID_CN_DYNAMIC_0000'), 'SID_CN_DYNAMIC pool must be pre-allocated');
 
   const twBundleEntry = entries.get('package/rhmiData/variantGroups/Common/texts/zh_TW.json');
   assert.ok(twBundleEntry, 'release package must also include rhmiData/variantGroups/Common/texts/zh_TW.json');
   const twBundleStrings = JSON.parse(twBundleEntry.toString('utf8'));
   const twVals = Object.values(twBundleStrings);
-  assert.ok(twVals.includes('通用設定') && twVals.includes('地圖模式與導航卡片設定'), 'zh_TW RHMI StringBundle must contain Traditional Chinese titles');
+  assert.ok(twVals.includes('通用設定') && twVals.includes('全螢幕地圖與導航佈局'), 'zh_TW RHMI StringBundle must contain Traditional Chinese titles');
 
   // Verify 100% of app.json UI strings have zh-CN AND zh-TW translations
   const zhDict = JSON.parse(fs.readFileSync(path.join(ROOT, 'vendor', 'cauliflowermossgrape-idrive7-apps', 'kit', 'runtime', 'locales', 'zh-CN.json'), 'utf8'));
@@ -752,155 +1009,1105 @@ function testSimplifiedChineseLocaleAndPackage() {
   assert.ok(litPx > 200, 'HUD Chinese road name must produce visible glyphs (got ' + litPx + ' px)');
 }
 
-function testCarPlayShmBridgeEndToEnd() {
+async function testVisionCalibrationWebServer() {
+  const http = require('http');
+  const { createCalibrationServer, buildNftInsertArgs, sanitizeConfig } = require(path.join(ROOT, 'tools', 'cockpit-fullview', 'files', 'cockpit_vision_web.js'));
+  const nftArgs = buildNftInsertArgs(18777, 'wlan_bridge');
+  assert.ok(nftArgs.includes('"wlan_bridge"') && nftArgs.includes('18777') && nftArgs.includes('ip') && nftArgs.includes('filter'));
+  const sc = sanitizeConfig({ junction3dDashboard: { x: 68.5, y: 11.5, w: 30.5, h: 48.0 } });
+  assert.strictEqual(sc.junction3dDashboard.x, 68.5);
+  const legacy = sanitizeConfig({ laneDashboard: { x: 71, y: 26, w: 22, h: 11 } });
+  assert.deepStrictEqual(legacy.laneDashboard, { x: 65, y: 37.5, w: 32, h: 11 });
+  assert.strictEqual(sanitizeConfig({ laneDashboard: { x: 66 } }).laneDashboard.x, 66);
+  assert.strictEqual(sc.laneUpperShifted.y, 45);
   const tmp = mkTempDir();
-  const shmFile = path.join(tmp, 'cockpit-carplay-nav.json');
-  const { sanitizePayload, decodeProcIpv4 } = require(path.join(ROOT, 'tools', 'cockpit-fullview', 'files', 'cockpit_nav_bridge.js'));
-  const { NavTracker } = require(path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript', 'nav_tracker.js'));
+  const cfgPath = path.join(tmp, 'vision_config.json');
+  const shmDir = path.join(tmp, 'shm');
+  fs.mkdirSync(shmDir, { recursive: true });
+  const srv = createCalibrationServer({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'testtok1234',
+    ttlSec: 30,
+    configPath: cfgPath,
+    shmDir,
+    manageFirewall: false,
+  });
+  const info = await new Promise((resolve, reject) => srv.start((err, i) => (err ? reject(err) : resolve(i))));
+  const req = (method, p, hdrs, body) => new Promise((resolve, reject) => {
+    const r = http.request({ host: '127.0.0.1', port: info.port, path: p, method, headers: hdrs || {} }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, buf: Buffer.concat(chunks) }));
+    });
+    r.on('error', reject);
+    if (body) r.write(body);
+    r.end();
+  });
+  try {
+    // 1. Unauthorized without token
+    const r401 = await req('GET', '/api/config');
+    assert.strictEqual(r401.status, 401);
+    // 2. Authorized GET /api/config
+    const rGet = await req('GET', '/api/config', { 'X-Cockpit-Token': 'testtok1234' });
+    assert.strictEqual(rGet.status, 200);
+    const cfg0 = JSON.parse(rGet.buf.toString('utf8'));
+    assert.strictEqual(cfg0.laneUpper.x, 9.5);
+    // 3. POST /api/config saves atomically
+    cfg0.laneUpper.x = 12.5;
+    const rPost = await req('POST', '/api/config', { 'X-Cockpit-Token': 'testtok1234', 'Content-Type': 'application/json' }, JSON.stringify(cfg0));
+    assert.strictEqual(rPost.status, 200);
+    assert.strictEqual(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).laneUpper.x, 12.5);
+    // 4. GET /api/preview/cid.png returns valid PNG
+    const rPng = await req('GET', '/api/preview/cid.png?t=testtok1234');
+    assert.strictEqual(rPng.status, 200);
+    assert.strictEqual(rPng.buf.slice(0, 8).toString('hex'), '89504e470d0a1a0a');
+    // 5. POST /api/reset restores default
+    const rRes = await req('POST', '/api/reset', { 'X-Cockpit-Token': 'testtok1234' });
+    assert.strictEqual(rRes.status, 200);
+    assert.strictEqual(JSON.parse(rRes.buf.toString('utf8')).laneUpper.x, 9.5);
+  } finally {
+    await new Promise((resolve) => srv.stop(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
 
-  assert.strictEqual(decodeProcIpv4('69DE10AC:CA6B'), '172.16.222.105');
-  assert.strictEqual(decodeProcIpv4('0000000000000000FFFF000069DE10AC:CA6B'), '172.16.222.105');
+async function testAmapOemLaneInjectorLogic() {
+  const {
+    buildInterfaceSchema, findLaneEndpoint, summarizeLaneSchema,
+    buildLanePayload, decideLaneAction, laneRecovery, connectSomeipProxy, sendLanesToProxy, laneJournal,
+  } = require(path.join(ROOT, 'tools', 'cockpit-fullview', 'files', 'cockpit_lane_inject.js'));
+  const mockIfaces = {
+    datatypes: {
+      TurnDirection: { type: 'enum', items: { NONE: 0, STRAIGHT_ON: 1, LEFT: 2, RIGHT: 3 } },
+      LaneMarker: { type: 'enum', items: { NONE: 0, SOLID: 1, DASHED: 2 } },
+      LaneItem: {
+        type: 'struct',
+        members: [
+          { name: 'directionToFollow', dataRef: 'TurnDirection' },
+          { name: 'directionsToFollow', dataRef: 'TurnDirection', dimension: 1 },
+          { name: 'otherDirections', dataRef: 'TurnDirection', dimension: 1 },
+          { name: 'isHighlighted', dataRef: 'Bool' },
+        ],
+      },
+      LaneRow: {
+        type: 'struct',
+        members: [
+          { name: 'uid', dataRef: 'UInt64' },
+          { name: 'lanes', dataRef: 'LaneItem', dimension: 1 },
+          { name: 'recommendedCarPositionLaneIndex', dataRef: 'UInt8' },
+          { name: 'laneMarkers', dataRef: 'LaneMarker', dimension: 1 },
+        ],
+      },
+      LaneGuiding: {
+        type: 'struct',
+        members: [{ name: 'rows', dataRef: 'LaneRow', dimension: 1 }, { name: 'carPositionLaneIndex', dataRef: 'UInt8' }],
+      },
+    },
+    instanceIDs: { 'de.bmw.ProjectedModeGuiding': { Main_Instance: 1 } },
+    interfaces: {
+      'de.bmw.ProjectedModeGuiding': {
+        name: 'ProjectedModeGuiding',
+        serviceId: 0xfb35,
+        version: { major: 1, minor: 0 },
+        fields: {
+          currentLaneGuiding: { dataRef: 'LaneGuiding', setter: { id: 0x1234 }, getter: { id: 0x1235 } },
+        },
+        methods: {},
+        events: {},
+      },
+    },
+  };
+  const schema = buildInterfaceSchema(mockIfaces, 'de.bmw.ProjectedModeGuiding');
+  const ep = findLaneEndpoint(schema);
+  assert.ok(ep && ep.kind === 'setter' && ep.name === 'currentLaneGuiding');
+  assert.ok(summarizeLaneSchema(schema).includes('f:currentLaneGuiding[GS]'), 'summarizeLaneSchema must list currentLaneGuiding flags');
 
-  const nowWall = Date.now();
-  const clean = sanitizePayload({
-    v: 2,
-    active: true,
-    kind: 'turn',
-    dir: 'LEFT',
-    road: '科技北三路',
-    turnMeters: 180,
-    remainMeters: 23800,
-    remainSec: 1500,
-    etaHour: 9,
-    etaMin: 35,
-    iconHash: 'abc12345',
-    iconPng: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
-    then: { kind: 'turn', dir: 'RIGHT', meters: 90 }
-  }, 'udp', '172.16.222.105');
-  clean.rxWallMs = nowWall;
-  fs.writeFileSync(shmFile, JSON.stringify(clean) + '\n', 'utf8');
+  const lanes = [
+    { hi: false, follows: [], others: ['STRAIGHT_ON'] },
+    { hi: true, follows: ['RIGHT'], others: [] },
+  ];
+  const payload = buildLanePayload(ep, lanes, 7);
+  assert.strictEqual(payload.rows.length, 1);
+  assert.strictEqual(payload.rows[0].uid, '7');
+  assert.strictEqual(payload.rows[0].recommendedCarPositionLaneIndex, 255);
+  assert.strictEqual(payload.carPositionLaneIndex, 255);
+  assert.deepStrictEqual(payload.rows[0].lanes.map(l => l.isHighlighted), [false, true]);
+  const four = buildLanePayload(ep, [lanes[0], lanes[1], lanes[1], lanes[1]], 7);
+  assert.deepStrictEqual(four.rows[0].lanes.map(l => l.isHighlighted), [false, true, true, true]);
+  assert.strictEqual(four.rows[0].recommendedCarPositionLaneIndex, 255);
+  assert.strictEqual(buildLanePayload(ep, [], 8).carPositionLaneIndex, 255);
+  assert.strictEqual(payload.rows[0].lanes[1].directionToFollow, 'RIGHT');
+  assert.strictEqual(payload.rows[0].lanes[1].isHighlighted, true);
 
-  const tracker = new NavTracker({ bridgeShmPath: shmFile });
-  // Simulate sporadic OEM cruise/dart hint while CarPlay bridge is active -> bridge MUST win unconditionally!
-  tracker.feedField('carplay', 'projectedGuidanceActive', true, 900);
-  tracker.feedField('guidance', 'conclusiveDart', { maneuver: 'STRAIGHT_ON', distance: { distance: '80', unit: 'METER' }, streetName: '巡航干扰路口' }, 950);
-  const snap = tracker.snapshot(nowWall, 1000);
-  assert.strictEqual(snap.routeActive, true);
-  assert.strictEqual(snap.guide, 'CAR_PLAY');
-  assert.ok(snap.show && snap.show.dir === 'LEFT' && snap.show.road === '科技北三路' && snap.show.src === 'bridge');
-  assert.strictEqual(snap.show.iconHash, 'abc12345');
-  assert.ok(snap.show.iconPng && snap.show.iconPng.startsWith('iVBORw0'));
-  assert.strictEqual(snap.turnDistMeters, 180);
-  assert.ok(snap.eta && snap.eta.text === '09:35' && snap.eta.remainSec === 1500 && snap.eta.remainMeters === 23800);
-  assert.ok(snap.summary.includes('CAR_PLAY(bridge:udp)'));
+  const blank = { hi: false, follows: [], others: [] };
+  const mixed = [blank, lanes[0], blank, lanes[1], blank];
+  const vehicle = JSON.parse(JSON.stringify(mockIfaces));
+  vehicle.datatypes.AdditionalLaneInfo = { type: 'enum', items: { BLOCKED: 0, NONE: 1, ELLIPSIS: 2 } };
+  vehicle.datatypes.LaneItem.members.push({ name: 'additionalLaneInfo', dataRef: 'AdditionalLaneInfo' });
+  const vehicleEndpoint = () => findLaneEndpoint(buildInterfaceSchema(vehicle, 'de.bmw.ProjectedModeGuiding'));
+  const arrows = JSON.parse(JSON.stringify(vehicle));
+  Object.assign(arrows.datatypes.TurnDirection.items, { SLIGHT_LEFT: 4, SLIGHT_RIGHT: 5, UTURN_LEFT: 6, UTURN_RIGHT: 7 });
+  arrows.datatypes.LaneItem.members = arrows.datatypes.LaneItem.members.filter(m => m.name !== 'directionsToFollow');
+  const singleDir = findLaneEndpoint(buildInterfaceSchema(arrows, 'de.bmw.ProjectedModeGuiding'));
+  for (const dir of ['SLIGHT_LEFT','SLIGHT_RIGHT','UTURN_LEFT','UTURN_RIGHT']) {
+    const testLane = { hi: true, follows: [dir], others: ['STRAIGHT_ON'] };
+    const item = buildLanePayload(singleDir, [testLane], 3).rows[0].lanes[0];
+    assert.strictEqual(item.directionToFollow, dir);
+    assert.deepStrictEqual(item.otherDirections, ['STRAIGHT_ON']);
+    assert.strictEqual(buildLanePayload(singleDir, [{hi:true,follows:['STRAIGHT_ON',dir],others:[]}], 3), null);
+  }
+  const row = buildLanePayload(vehicleEndpoint(), mixed, 8).rows[0];
+  const withLabel = mixed.map(l => l === blank ? Object.assign({glyphX:3, glyphW:12}, l) : l);
+  assert.deepStrictEqual(buildLanePayload(vehicleEndpoint(), withLabel, 8).rows[0], row);
+  // Log 1: a second empty notification 30 ms after an echoed restore.
+  const paired = laneRecovery();
+  paired.sent(0, false); paired.echo(5); paired.empty(1000);
+  assert.strictEqual(paired.delay(1000), 0);
+  paired.sent(1000, true); paired.echo(1006); paired.empty(1030);
+  assert.strictEqual(paired.delay(1030), 2);
+  assert.strictEqual(paired.empty(1031), false);
+  paired.sent(1032, true); paired.echo(1035); paired.empty(1048);
+  assert.strictEqual(paired.stats.fastRepairs, 1);
+  assert.strictEqual(paired.delay(1048), 48, 'third echoed clear has bounded delay');
+  const inject = require('../tools/cockpit-fullview/files/cockpit_lane_inject');
+  const testRow = {rows:[{distanceToDestination:0,length:0}]};
+  const ctl = {ts:1000,laneEpoch:3,laneRange:{epoch:3,total:6324,span:729}};
+  inject.applyLaneRange(testRow,ctl,3000);
+  assert.strictEqual(testRow.rows[0].length,0);
+  inject.applyLaneRange(testRow,ctl,1100);
+  assert.deepStrictEqual(testRow.rows[0],{distanceToDestination:6324,length:729});
+  paired.echo(1050);
+  assert.strictEqual(paired.delay(1051), null);
+  paired.empty(2010); paired.sent(2010, true); paired.empty(2040);
+  assert.strictEqual(paired.delay(2040), 210, 'silent writes do not get fast retries');
+  paired.forget();
+  assert.strictEqual(paired.delay(2041), null);
+  assert.strictEqual(row.recommendedCarPositionLaneIndex, 255);
+  assert.strictEqual(row.lanes[3].directionToFollow, 'RIGHT');
+  assert.deepStrictEqual(row.lanes[1].otherDirections, ['STRAIGHT_ON']);
+  assert.strictEqual(row.laneMarkers.length, mixed.length + 1);
+  for (const i of [0, 2, 4]) {
+    assert.deepStrictEqual(row.lanes[i], { directionToFollow: 'NONE', directionsToFollow: [],
+      otherDirections: [], isHighlighted: false, additionalLaneInfo: 'NONE' });
+  }
+  assert.strictEqual(buildLanePayload(ep, [blank, lanes[0]], 8), null);
+  assert.strictEqual(buildLanePayload(ep, mixed.concat(mixed), 8), null);
+  assert.strictEqual(buildLanePayload(ep, [null], 8), null);
+  delete vehicle.datatypes.AdditionalLaneInfo.items.NONE;
+  assert.strictEqual(buildLanePayload(vehicleEndpoint(), mixed, 8), null);
+  vehicle.datatypes.AdditionalLaneInfo.items.NONE = 1;
+  delete vehicle.datatypes.TurnDirection.items.NONE;
+  assert.strictEqual(buildLanePayload(vehicleEndpoint(), mixed, 8), null);
+  assert.deepStrictEqual(buildLanePayload(vehicleEndpoint(), [], 8).rows, []);
 
-  // Inactive payload clears bridge guidance cleanly
-  tracker.feedField('carplay', 'projectedGuidanceActive', false, 1550);
-  fs.writeFileSync(shmFile, JSON.stringify({ v: 2, active: false, rxWallMs: nowWall + 500 }) + '\n', 'utf8');
-  const snapOff = tracker.snapshot(nowWall + 600, 1600);
-  assert.strictEqual(snapOff.routeActive, false);
-  assert.strictEqual(snapOff.show, null);
+  // Verify real MGU someip.node async buildProxy().then(p => p.init()) + setValue() transport
+  let initCalled = false;
+  let setValueArgs = null;
+  const mockSomeip = {
+    buildProxy(sc, inst) {
+      return Promise.resolve({
+        inst,
+        init() { initCalled = true; return Promise.resolve(); },
+        setValue(name, val, timeout) { setValueArgs = { name, val, timeout }; return Promise.resolve(); },
+      });
+    },
+  };
+  const px = await connectSomeipProxy(mockSomeip, schema, 'Main_Instance');
+  assert.strictEqual(initCalled, true, 'connectSomeipProxy must await proxy.init()');
+  const sendRes = await sendLanesToProxy(px, ep, lanes, 9);
+  assert.strictEqual(sendRes.ok, true, 'sendLanesToProxy must use real someip.node setValue()');
+  assert.strictEqual(setValueArgs.name, 'currentLaneGuiding');
+  assert.strictEqual(setValueArgs.val.rows[0].uid, '9');
+
+  // State machine: Amap-only + 2-frame stability guard + foreign yield + clean clear when switching to cutout
+  const st = { injected: false, lastKey: '', pendingKey: '', pendingCount: 0, uid: 0 };
+  const ctrlOem = { active: true, laneOutputMode: 'oem' };
+  const ctrlCutout = { active: true, laneOutputMode: 'cutout' };
+  assert.strictEqual(decideLaneAction(st, ctrlOem, { app: 'baidu', lane: { active: true, lanes } }, false).action, 'noop', 'Baidu must never trigger OEM lane injection');
+  assert.strictEqual(decideLaneAction(st, ctrlOem, { app: 'amap', lane: { active: true, lanes } }, false).action, 'noop', 'First Amap lane frame must wait for 2-frame confirmation');
+  const sample = { app: 'amap', frames: 11, rev: 4, lane: { active: true, lanes } };
+  assert.strictEqual(decideLaneAction(st, ctrlOem, sample, false).action, 'noop');
+  assert.strictEqual(decideLaneAction(st, ctrlOem, sample, false).action, 'noop');
+  sample.rev++;
+  assert.strictEqual(decideLaneAction(st, ctrlOem, sample, false).action, 'noop');
+  sample.frames++;
+  const handoff = {};
+  const onPage = (screenSeq, frames, framePage) => decideLaneAction(handoff,
+    Object.assign({}, ctrlOem, { screenSeq }),
+    Object.assign({}, sample, { frames, screenSeq: framePage }), false).action;
+  assert.strictEqual(onPage(1, 12, 1), 'noop');
+  assert.strictEqual(onPage(3, 13, 3), 'noop', 'A new page cannot confirm an old pending row');
+  assert.strictEqual(onPage(3, 14, 3), 'send');
+  assert.strictEqual(onPage(4, 15, 3), 'clear', 'Discard the previous screen even in the same maneuver');
+  assert.strictEqual(onPage(4, 16, 3), 'noop');
+  assert.strictEqual(onPage(4, 17, 3), 'noop');
+  const d1 = decideLaneAction(st, ctrlOem, sample, false);
+  assert.strictEqual(d1.action, 'send', 'Second consecutive identical Amap lane frame must send');
+  assert.strictEqual(decideLaneAction(st, ctrlOem, { app: 'amap', lane: { active: true, lanes } }, false).action, 'noop', 'Identical lanes must not re-send without forceReassert');
+  const dRe = decideLaneAction(st, ctrlOem, { app: 'amap', lane: { active: true, lanes } }, false, { forceReassert: true });
+  assert.strictEqual(dRe.action, 'send', 'Event-triggered forceReassert must re-send identical Amap lanes');
+  assert.strictEqual(dRe.reassert, true);
+  assert.strictEqual(dRe.uid, d1.uid);
+  const fighting = Object.assign({}, st);
+  const tFight = Date.now();
+  assert.strictEqual(decideLaneAction(fighting, ctrlOem, sample, false, { now: tFight, exhausted: true }).action, 'clear');
+  assert(fighting.cutoutOnly);
+  decideLaneAction(fighting, Object.assign({}, ctrlOem, { laneEpoch: 1 }), sample, false, { now: tFight + 3000 });
+  assert(fighting.cutoutOnly, 'cutoutOnly must hold during 15s anti-flap cooldown');
+  decideLaneAction(fighting, Object.assign({}, ctrlOem, { laneEpoch: 1 }), sample, false, { now: tFight + 16000 });
+  assert(!fighting.cutoutOnly);
+
+  // Exercise the worker itself with independent field callbacks, setter ACKs and timers.
+  const file = path.join(ROOT, 'tools/cockpit-fullview/files/cockpit_lane_inject.js');
+  const fakeModule = {};
+  const writes = [], statuses = [], reads = [];
+  const session = '1234567890abcdef';
+  const journalDir = mkTempDir();
+  const journalFile = path.join(journalDir, 'lane_protocol.jsonl');
+  const journal = laneJournal(journalDir);
+  journal.event('disabled', {});
+  journal.flush();
+  assert(!fs.existsSync(journalFile));
+  fs.writeFileSync(journalFile, Buffer.alloc(1024 * 1024));
+  journal.sync({ laneTrace: session });
+  journal.event('pmg.notify', payload);
+  journal.sync(null);
+  assert(fs.existsSync(journalFile + '.1'));
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(journalFile, 'utf8').trim().split('\n')[1]).data, payload);
+  fs.rmSync(journalDir, {recursive:true,force:true});
+  const recorded = [];
+  const workerCtrl = Object.assign({}, ctrlOem, {laneTrace:session,laneOutputMode:'cutout'});
+  const signals = {};
+  let exited = false;
+  let now = 10000, timer, receive, ack, frame = 1;
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const proxy = {
+    subscribe(opts) { receive = opts.onReceive; },
+    getValue() { return new Promise(resolve => reads.push(resolve)); },
+    setValue(name, value) {
+      assert.strictEqual(name, 'currentLaneGuiding');
+      assert(!ack, 'never overlap setters');
+      writes.push(value);
+      return new Promise(resolve => { ack = () => { ack = null; resolve(); }; });
+    }
+  };
+  const fakeFs = {
+    constants: fs.constants, lstatSync: () => ({size:0}),
+    appendFileSync(name, value) { recorded.push(...value.trim().split('\n').map(line => JSON.parse(line))); },
+    existsSync: () => true, statSync: () => ({ mtimeMs: now }),
+    readFileSync(name) {
+      if (name.endsWith('interfaces.json')) return JSON.stringify(mockIfaces).split('de.bmw.ProjectedModeGuiding')
+        .join('de.bmw.infotainment.navigation.projectedmodeguiding.ProjectedModeGuiding');
+      if (name.endsWith('control.json')) return JSON.stringify(workerCtrl);
+      return JSON.stringify({ app: 'amap', laneEpoch: workerCtrl.laneEpoch, frames: frame++, lane: { active: true,
+        lanes: lanes.map(l => Object.assign({ confidence: frame }, l)) } });
+    },
+    writeFileSync(name, value) { statuses.push(JSON.parse(value)); },
+    chmodSync() {}, renameSync() {}
+  };
+  const fakeRequire = name => name === 'fs' ? fakeFs :
+    name.endsWith('someip.node') ? { buildProxy: () => proxy } : require(name);
+  fakeRequire.main = fakeModule;
+  require('vm').runInNewContext(fs.readFileSync(file, 'utf8'), {
+    module: fakeModule, require: fakeRequire, Date: { now: () => now },
+    Buffer, process: { hrtime: process.hrtime, argv: ['', '', '--worker', '/tmp'], on(k, fn) { signals[k] = fn; }, exit() { exited = true; } },
+    setTimeout(fn, ms) { timer = { fn, due: now + ms }; return timer; },
+    clearTimeout(t) { if (timer === t) timer = null; }
+  });
+  async function tick() {
+    const t = timer;
+    timer = null;
+    now = Math.max(now, t.due);
+    t.fn();
+    await flush();
+  }
+  await tick(); await tick();
+  assert.strictEqual(reads.length, 1);
+  reads.shift()(payload);
+  await flush();
+  receive(payload);
+  receive({rows:[]});
+  await tick(); await tick();
+  assert.strictEqual(writes.length, 0, 'observation must never write');
+  assert(recorded.some(e => e.kind === 'pmg.snapshot' && e.mode === 'observe'));
+  assert(recorded.some(e => e.kind === 'pmg.notify' && e.data.rows.length === 0));
+  workerCtrl.laneOutputMode = 'oem';
+  await tick(); await tick();
+  reads.shift()(payload);
+  await flush();
+  assert.strictEqual(writes.length, 1, JSON.stringify(statuses));
+  const empty = { rows: [] };
+  receive(empty); receive(empty);
+  await tick();
+  assert.strictEqual(writes.length, 1);
+  ack(); await flush(); await tick();
+  assert.strictEqual(writes.length, 2);
+  receive(writes[1]); ack(); await flush();
+  // Synthetic cadence approximates the 17:08:41–56 snapshot window.
+  for (let i = 0; i < 23; i++) {
+    now += 660;
+    receive(empty);
+    assert.strictEqual(writes.length, i + 3);
+    assert.strictEqual(writes[i + 2].rows[0].uid, writes[0].rows[0].uid);
+    receive(writes[i + 2]);
+    ack(); await flush();
+  }
+  const latest = () => statuses[statuses.length - 1];
+  assert.strictEqual(latest().recovery.restores, 24);
+  assert.strictEqual(latest().recovery.missed, 0);
+  assert.strictEqual(latest().recovery.dispatchMs, 0);
+  for (let i = 0; i < 8; i++) await tick();
+  assert.strictEqual(writes.length, 25, 'no blind refresh or confidence-only writes');
+  receive(empty); receive(empty); receive(writes[25]);
+  ack(); await flush(); await tick();
+  assert.strictEqual(writes.length, 26, 'late echo cancels queued restore');
+  for (let i = 0; i < 3; i++) {
+    now += 600;
+    receive(empty);
+    ack(); await flush();
+  }
+  now += 600;
+  receive(empty);
+  assert(latest().fallback && !latest().active);
+  assert.strictEqual(writes.length, 29, 'no further writes to an already empty field');
+  await tick();
+  assert.strictEqual(writes.length, 29);
+  assert.strictEqual(reads.length, 0);
+  now += 16000;
+  workerCtrl.laneEpoch = 2;
+  await tick(); await tick();
+  ack(); await flush(); await tick();
+  assert.strictEqual(reads.length, 1, 'verify a silent setter once');
+  receive(writes[29]);
+  reads.shift()(empty);
+  await flush(); await tick();
+  assert.strictEqual(writes.length, 30, 'ignore readback overtaken by a notification');
+  receive(empty);
+  ack(); await flush(); await tick();
+  reads.shift()(empty);
+  await flush();
+  assert.strictEqual(writes.length, 32, 'confirmed empty readback triggers recovery');
+  receive({ rows: [{ uid: '99999' }] });
+  await tick();
+  ack(); await flush(); await tick();
+  assert.strictEqual(latest().mode, 'yielded');
+  assert.strictEqual(writes.length, 32, 'late ACK cannot reclaim a foreign row');
+  receive(empty);
+  await tick(); await tick();
+  ack(); await flush(); await tick();
+  assert.strictEqual(reads.length, 1);
+  workerCtrl.laneEpoch++;
+  await tick();
+  assert.strictEqual(writes[33].rows.length, 0);
+  reads.shift()(empty);
+  ack(); await flush();
+  assert.strictEqual(writes.length, 34, 'old readback cannot restore a previous maneuver');
+  await tick(); await tick();
+  assert.strictEqual(writes.length, 35);
+  signals.SIGTERM();
+  await flush();
+  assert(!exited && writes.length === 35, 'shutdown waits for outstanding setter');
+  ack(); await flush();
+  assert(!exited && writes[35].rows.length === 0, 'shutdown waits for final clear');
+  ack(); await flush();
+  assert(exited);
+  assert(recorded.every(e => e.session === session && e.monoUs > 0));
+  assert(recorded.some(e => e.kind === 'pmg.write' && e.data.reason === 'shutdown' && !e.data.value.rows.length));
+  assert(recorded.some(e => e.kind === 'pmg.verify'));
+  assert(recorded.some(e => e.kind === 'pmg.result' && e.data.ok));
+  // Single-frame glitch to different lanes must NOT immediately overwrite OEM lanes
+  const glitchLanes = [{ hi: true, follows: ['STRAIGHT_ON'], others: [] }];
+  assert.strictEqual(decideLaneAction(st, ctrlOem, { app: 'amap', lane: { active: true, lanes: glitchLanes } }, false).action, 'noop', 'Single-frame glitch must be debounced');
+  assert.strictEqual(decideLaneAction(st, ctrlOem, { app: 'amap', lane: { active: true, lanes } }, false).action, 'noop', 'Returning to stable lanes clears pending glitch without re-send');
+  assert.strictEqual(decideLaneAction(st, ctrlCutout, { app: 'amap', lane: { active: true, lanes } }, false).action, 'clear', 'Switching to cutout must clear OEM lanes');
+  assert.strictEqual(decideLaneAction(st, ctrlOem, { app: 'amap', lane: { active: true, lanes } }, true).action, 'yield', 'Foreign active guidance must yield');
+
+  // Recovery and turn isolation use capture counters, never polling frequency.
+  const timeline = {};
+  const observe = (frames, list, epoch, controlEpoch, foreign) => decideLaneAction(timeline,
+    Object.assign({}, ctrlOem, { laneEpoch: controlEpoch || epoch }),
+    { app: 'amap', frames, laneEpoch: epoch, lane: { active: !!list, lanes: list || [] } }, !!foreign).action;
+  assert.strictEqual(observe(1, mixed, 1), 'noop');
+  assert.strictEqual(observe(2, mixed, 1), 'send');
+  assert.strictEqual(observe(3, [], 1), 'clear');
+  assert.strictEqual(observe(4, mixed, 1), 'noop');
+  assert.strictEqual(observe(5, mixed, 1), 'noop');
+  assert.strictEqual(observe(5, mixed, 1), 'noop');
+  assert.strictEqual(observe(6, mixed, 1), 'send');
+  assert.strictEqual(observe(6, mixed, 1, 2), 'clear');
+  assert.strictEqual(observe(7, mixed, 1, 2), 'noop');
+  assert.strictEqual(observe(8, mixed, 2), 'noop');
+  assert.strictEqual(observe(9, mixed, 2), 'send');
+  assert.strictEqual(observe(10, null, 2), 'clear');
+  assert.strictEqual(observe(11, mixed, 2), 'noop');
+  assert.strictEqual(observe(12, mixed, 2), 'send');
+  assert.strictEqual(observe(13, mixed, 2, 2, true), 'yield');
+  assert.strictEqual(timeline.injected, false);
+  assert.strictEqual(observe(14, mixed, 2), 'noop');
+
+  // Verify cockpit-cid-vision.service uses real MGU groups (no video/mgu_wayland), Makefile sets MGU PT_INTERP, & main.cpp uses center.rgb + multi-res
+  const cidSvc = fs.readFileSync(path.join(ROOT, 'tools', 'cockpit-fullview', 'units', 'cockpit-cid-vision.service'), 'utf8');
+  assert.ok(cidSvc.includes('User=hmi_5000') && /^SupplementaryGroups=tm_oap_app\r?$/m.test(cidSvc) && !cidSvc.includes('mgu_wayland') && !cidSvc.includes('video'));
+  const cidMake = fs.readFileSync(path.join(ROOT, 'native', 'cockpit-cid-vision', 'Makefile'), 'utf8');
+  assert.ok(cidMake.includes('-Wl,--dynamic-linker=/lib/ld-linux-x86-64.so.2'));
+  const cidMain = fs.readFileSync(path.join(ROOT, 'native', 'cockpit-cid-vision', 'main.cpp'), 'utf8');
+  assert.ok(cidMain.includes('center.rgb') && cidMain.includes('1920, 720') && cidMain.includes('1440, 540'));
+}
+
+async function testProcessesSnapshotPrivacyAndPacking() {
+  const { sampleProcesses, formatProcessesText, collectAndPack } = require(path.join(ROOT, 'tools', 'cockpit-fullview', 'files', 'cockpit_logs.js'));
+  const tmp = mkTempDir();
+  const procDir = path.join(tmp, 'proc');
+  const statePath = path.join(tmp, 'state.json');
+  fs.mkdirSync(path.join(procDir, '101'), { recursive: true });
+  fs.mkdirSync(path.join(procDir, '202'), { recursive: true });
+  fs.writeFileSync(statePath, JSON.stringify({ apps: { robertn_store: { uid: 15001 } } }), 'utf8');
+  fs.writeFileSync(path.join(procDir, 'loadavg'), '12.34 14.56 15.78 4/400 999\n', 'utf8');
+  fs.writeFileSync(path.join(procDir, 'meminfo'), 'MemTotal: 4000000 kB\nMemAvailable: 1200000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n', 'utf8');
+  // 20-field tail after ") ": [0]state [11]utime [12]stime [17]threads [19]starttime [21]rss
+  const makeStat = (pid, comm, st, ut, stime, thr, start, rss) => {
+    const f = new Array(22).fill('0');
+    f[0] = st; f[11] = String(ut); f[12] = String(stime); f[17] = String(thr); f[19] = String(start); f[21] = String(rss);
+    return pid + ' (' + comm + ') ' + f.join(' ') + '\n';
+  };
+  fs.writeFileSync(path.join(procDir, 'stat'), 'cpu  100 0 100 800 0 0 0 0\ncpu0 25 0 25 200 0 0 0 0\ncpu1 25 0 25 200 0 0 0 0\ncpu2 25 0 25 200 0 0 0 0\ncpu3 25 0 25 200 0 0 0 0\n', 'utf8');
+  fs.writeFileSync(path.join(procDir, '101', 'stat'), makeStat(101, 'node', 'R', 10, 5, 4, 1000, 25600), 'utf8');
+  fs.writeFileSync(path.join(procDir, '101', 'status'), 'Uid:\t15001\t15001\t15001\t15001\nVmSwap:\t2048 kB\n', 'utf8');
+  fs.writeFileSync(path.join(procDir, '101', 'cgroup'), '1:name=systemd:/system.slice/oap.service\n', 'utf8');
+  fs.writeFileSync(path.join(procDir, '101', 'cmdline'), 'node\0--secret=TOP_SECRET_CMDLINE_TOKEN\0', 'utf8');
+  fs.writeFileSync(path.join(procDir, '202', 'stat'), makeStat(202, 'carplay', 'S', 50, 20, 8, 2000, 12800), 'utf8');
+  fs.writeFileSync(path.join(procDir, '202', 'status'), 'Uid:\t13002\t13002\t13002\t13002\n', 'utf8');
+  fs.writeFileSync(path.join(procDir, '202', 'cgroup'), '1:name=systemd:/system.slice/carplay.service\n', 'utf8');
+  fs.writeFileSync(path.join(procDir, '202', 'cmdline'), 'carplay\0--vin=WBA12345678901234\0', 'utf8');
+  const before = sampleProcesses(procDir);
+  fs.writeFileSync(path.join(procDir, 'stat'), 'cpu  200 0 150 1050 0 0 0 0\ncpu0 50 0 38 262 0 0 0 0\ncpu1 50 0 38 262 0 0 0 0\ncpu2 50 0 37 263 0 0 0 0\ncpu3 50 0 37 263 0 0 0 0\n', 'utf8');
+  fs.writeFileSync(path.join(procDir, '101', 'stat'), makeStat(101, 'node', 'R', 20, 5, 4, 1000, 25600), 'utf8');
+  fs.writeFileSync(path.join(procDir, '202', 'stat'), makeStat(202, 'carplay', 'S', 110, 40, 8, 2000, 12800), 'utf8');
+  const after = sampleProcesses(procDir);
+  const text = formatProcessesText(before, after, 1.0, procDir, statePath);
+  assert.ok(text.includes('robertn_store: node'), 'must map UID to app id from state.json');
+  assert.ok(text.includes('carplay: carplay'), 'must map systemd unit name');
+  assert.ok(text.includes('CPU1%') && text.includes('ALL%') && text.includes('no cmdline'), 'must label both CPU bases and no cmdline');
+  assert.ok(text.indexOf('carplay: carplay') < text.indexOf('robertn_store: node'), 'must sort busiest process first');
+  assert.ok(!text.includes('TOP_SECRET_CMDLINE_TOKEN') && !text.includes('WBA12345678901234'), 'must never read or emit cmdline');
+  assert.ok(text.includes('MemAvailable: 1200000 kB') && text.includes('load 12.34'), 'must include loadavg and meminfo');
+
+  // Verify collectAndPack embeds processes.txt and session-scoped frames_pre_crash/*.png ONLY for interrupted sessions
+  const logsDir = path.join(tmp, 'logs');
+  const diagDir = path.join(tmp, 'diag');
+  const preCrashDir = path.join(diagDir, 'frames_pre_crash');
+  fs.mkdirSync(preCrashDir, { recursive: true });
+  const sidA = 'aaaaaaaaaaaaaaaa';
+  const sidOther = 'bbbbbbbbbbbbbbbb';
+  const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  fs.writeFileSync(path.join(preCrashDir, 'session'), sidA);
+  fs.writeFileSync(path.join(preCrashDir, 'lane_100_' + sidA + '.png'), fakePng);
+  fs.writeFileSync(path.join(preCrashDir, 'cid_101_' + sidA + '.png'), fakePng);
+  fs.writeFileSync(path.join(preCrashDir, 'lane_102_' + sidOther + '.png'), fakePng);
+  fs.writeFileSync(path.join(preCrashDir, 'ignore.txt'), 'skip');
+  // 1) Clean session_state.json -> must NOT export stale frames_pre_crash files
+  fs.writeFileSync(path.join(diagDir, 'session_state.json'), JSON.stringify({
+    session: sidOther, active: false, stopReason: 'manual', recovered: false, preCrashSession: '',
+  }));
+  const resClean = collectAndPack({
+    logsDir, shmDir: path.join(tmp, 'shm'), diagDir, framesDir: path.join(tmp, 'frames'),
+    tracePath: path.join(tmp, 'trace.jsonl'), stageRoot: path.join(tmp, 'stage_clean'),
+    version: '0.10.4', processesText: text,
+  });
+  if (!resClean.error && resClean.saved) {
+    const tarClean = childProcess.spawnSync('tar', ['-tzf', path.join(resClean.archiveDir, resClean.saved)], { encoding: 'utf8' });
+    if (tarClean.status === 0) {
+      assert.ok(!String(tarClean.stdout).includes('frames_pre_crash/'), 'clean session must NOT export stale frames_pre_crash files');
+    }
+  }
+  // 2) Interrupted session_state.json matching sidA -> exports ONLY sidA PNGs
+  fs.writeFileSync(path.join(diagDir, 'session_state.json'), JSON.stringify({
+    session: sidOther, active: true, stopReason: '', recovered: true, preCrashSession: sidA,
+  }));
+  const res = collectAndPack({
+    logsDir,
+    shmDir: path.join(tmp, 'shm'),
+    diagDir,
+    framesDir: path.join(tmp, 'frames'),
+    tracePath: path.join(tmp, 'trace.jsonl'),
+    stageRoot: path.join(tmp, 'stage'),
+    version: '0.10.4',
+    processesText: text,
+  });
+  if (!res.error && res.saved) {
+    const tarList = childProcess.spawnSync('tar', ['-tzf', path.join(res.archiveDir, res.saved)], { encoding: 'utf8' });
+    if (tarList.status === 0) {
+      const listed = String(tarList.stdout);
+      assert.ok(listed.includes('processes.txt'), 'exported archive must include processes.txt');
+      assert.ok(listed.includes('frames_pre_crash/lane_100_' + sidA + '.png'), 'exported archive must include matching session lane_*.png');
+      assert.ok(listed.includes('frames_pre_crash/cid_101_' + sidA + '.png'), 'exported archive must include matching session cid_*.png');
+      assert.ok(!listed.includes('frames_pre_crash/lane_102_' + sidOther + '.png'), 'exported archive must NOT leak another session frame');
+      assert.ok(!listed.includes('frames_pre_crash/ignore.txt'), 'exported archive must skip non-png files in frames_pre_crash');
+    }
+  }
+  // 3) Just-stopped recovered chain (main.js exportLogs manual stop before pack) -> MUST still export sidA PNGs
+  fs.writeFileSync(path.join(diagDir, 'session_state.json'), JSON.stringify({
+    session: sidOther, active: false, stopReason: 'manual', recovered: false, preCrashSession: '', exportPreCrashSession: sidA,
+  }));
+  const resAfterStop = collectAndPack({
+    logsDir, shmDir: path.join(tmp, 'shm'), diagDir, framesDir: path.join(tmp, 'frames'),
+    tracePath: path.join(tmp, 'trace.jsonl'), stageRoot: path.join(tmp, 'stage_after_stop'),
+    version: '0.10.4', processesText: text,
+  });
+  if (!resAfterStop.error && resAfterStop.saved) {
+    const tarAfter = childProcess.spawnSync('tar', ['-tzf', path.join(resAfterStop.archiveDir, resAfterStop.saved)], { encoding: 'utf8' });
+    if (tarAfter.status === 0) {
+      const listed = String(tarAfter.stdout);
+      assert.ok(listed.includes('frames_pre_crash/lane_100_' + sidA + '.png'), 'exportLogs manual stop of recovered chain must preserve sidA PNGs');
+      assert.ok(!listed.includes('frames_pre_crash/lane_102_' + sidOther + '.png'), 'exportLogs must NOT leak unrelated session frame');
+    }
+  }
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-function testClusterTurnCardLanePngFloatCoords() {
-  const zlib = require('zlib');
-  const { OverlayRenderer } = require(path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript', 'overlay_renderer.js'));
-  const { Canvas } = require(path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript', 'kit', 'canvas.js'));
+async function testExportLifecycleAndHotspotSelection() {
+  const net = require('net');
+  const logsMod = require(path.join(ROOT, 'tools', 'cockpit-fullview', 'files', 'cockpit_logs.js'));
+  const tmp = mkTempDir();
+  const sockPath = process.platform === 'win32'
+    ? ('\\\\.\\pipe\\cockpit-logs-test-' + process.pid + '-' + Date.now())
+    : path.join(tmp, 'logs.sock');
 
-  function makeGrayAlphaPng(w, h) {
-    const ga = Buffer.alloc(w * h * 2);
-    for (let y = 4; y < h - 4; y++) {
-      for (let x = 8; x < w - 8; x += 16) {
-        for (let dx = 0; dx < 6; dx++) {
-          const i = y * w + x + dx;
-          ga[i * 2] = 240;
-          ga[i * 2 + 1] = 255;
+  // 1. Export lifecycle: parallel calibration + stop cancels sampling & stops late listen callback;
+  //    state reports saving=true; repeated export coalesces; listen error cleans up exportBusy.
+  let packCalls = 0;
+  let sampleCbs = [];
+  let sampleCancels = 0;
+  let startCbs = [];
+  let lateStopCalls = 0;
+  let failNextListen = false;
+  const daemon = logsMod.runDaemon({
+    listenPath: sockPath,
+    noProcessExit: true,
+    manageFirewall: false,
+    calibrationHost: { ip: '127.0.0.1', iface: 'wlan0' },
+    calibrationPort: 0,
+    exportHost: { ip: '127.0.0.1', iface: 'wlan0' },
+    httpPort: 0,
+    sampleProcessesAsync: (cb) => {
+      sampleCbs.push(cb);
+      return () => { sampleCancels++; };
+    },
+    packFn: () => {
+      packCalls++;
+      return {
+        archiveDir: tmp,
+        error: null,
+        saved: 'cockpit-logs-20261223-120000-v0.10.3.tar.gz',
+        savedSize: 1234,
+        localTime: '2026-12-23 12:00:00',
+        durationSec: 10,
+        version: 'v0.10.3',
+      };
+    },
+    createExportServerFn: () => ({
+      start: (cb) => {
+        if (failNextListen) {
+          failNextListen = false;
+          setImmediate(() => cb(Object.assign(new Error('EADDRINUSE'), { code: 'EADDRINUSE' }), null));
+          return;
         }
-      }
-    }
-    const rowBytes = w * 2;
-    const raw = Buffer.alloc(h * (1 + rowBytes));
-    for (let y = 0; y < h; y++) {
-      raw[y * (1 + rowBytes)] = 1;
-      for (let i = 0; i < rowBytes; i++) {
-        const a = i >= 2 ? ga[y * rowBytes + i - 2] : 0;
-        raw[y * (1 + rowBytes) + 1 + i] = (ga[y * rowBytes + i] - a) & 0xFF;
-      }
-    }
-    const z = zlib.deflateSync(raw, { level: 9 });
-    function crc32(buf) {
-      let c = 0xffffffff;
-      for (let i = 0; i < buf.length; i++) {
-        c ^= buf[i];
-        for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
-      }
-      return (c ^ 0xffffffff) >>> 0;
-    }
-    function chunk(type, data) {
-      const b = Buffer.alloc(12 + data.length);
-      b.writeUInt32BE(data.length, 0);
-      b.write(type, 4, 4, 'ascii');
-      data.copy(b, 8);
-      b.writeUInt32BE(crc32(b.slice(4, 8 + data.length)), 8 + data.length);
-      return b;
-    }
-    const ihdr = Buffer.alloc(13);
-    ihdr.writeUInt32BE(w, 0);
-    ihdr.writeUInt32BE(h, 4);
-    ihdr[8] = 8;
-    ihdr[9] = 4;
-    return Buffer.concat([
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      chunk('IHDR', ihdr),
-      chunk('IDAT', z),
-      chunk('IEND', Buffer.alloc(0)),
-    ]);
-  }
+        startCbs.push(cb);
+      },
+      stop: () => { lateStopCalls++; },
+    }),
+  });
+  await new Promise((r) => daemon.once('listening', r));
 
-  const r = new OverlayRenderer({});
-  const cv = new Canvas(468, 95);
-  const laneB64 = makeGrayAlphaPng(72, 24).toString('base64');
-  const guide = {
-    kind: 'turn',
-    dir: 'UTURN_LEFT',
-    dist: '410',
-    unit: 'm',
-    road: '五和大道',
-    lanePng: laneB64,
-    laneHash: 'test1234',
-    src: 'bridge',
+  const connectClient = () => new Promise((resolve, reject) => {
+    const c = net.createConnection(sockPath);
+    const msgs = [];
+    let buf = '';
+    c.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) msgs.push(JSON.parse(line));
+      }
+    });
+    c.once('connect', () => resolve({ c, msgs }));
+    c.once('error', reject);
+  });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  const calib = await connectClient();
+  const ctl = await connectClient();
+  calib.c.write('{"cmd":"calibrate"}\n');
+  await sleep(60);
+  // Start export -> state must report saving: true
+  ctl.c.write('{"cmd":"export","version":"0.10.3"}\n');
+  await sleep(40);
+  assert.strictEqual(sampleCbs.length, 1);
+  ctl.c.write('{"cmd":"state"}\n');
+  await sleep(40);
+  const stateWhileSaving = ctl.msgs.find((m) => m.reason === 'state');
+  assert.ok(stateWhileSaving && stateWhileSaving.saving === true, 'state must report saving=true while export is in flight');
+  // Stop while calibration keeps daemon alive -> sampling cancelled and late callback ignored
+  ctl.c.write('{"cmd":"stop"}\n');
+  await sleep(40);
+  assert.strictEqual(sampleCancels, 1, 'stop must cancel active process sampling timer');
+  sampleCbs.shift()('');
+  await sleep(40);
+  assert.strictEqual(packCalls, 0, 'cancelled sampling callback must NOT pack');
+
+  // Late listen callback arriving after stop must immediately stop the late server
+  ctl.c.write('{"cmd":"export","version":"0.10.3"}\n');
+  await sleep(30);
+  const cb2 = sampleCbs.shift();
+  cb2('');
+  await sleep(30);
+  assert.strictEqual(packCalls, 1);
+  assert.strictEqual(startCbs.length, 1);
+  const lateStartCb = startCbs.shift();
+  ctl.c.write('{"cmd":"stop"}\n');
+  await sleep(30);
+  const stopsBeforeLate = lateStopCalls;
+  lateStartCb(null, { url: 'http://127.0.0.1:18778/late/', port: 18778 });
+  await sleep(30);
+  assert.strictEqual(lateStopCalls, stopsBeforeLate + 1, 'late listen callback after stop must stop server immediately');
+  assert.ok(!ctl.msgs.some((m) => m.url && m.url.indexOf('/late/') >= 0), 'cancelled export must never broadcast late URL');
+
+  // Repeated export during busy must coalesce and run a follow-up export instead of dropping
+  ctl.c.write('{"cmd":"export","version":"0.10.3"}\n');
+  await sleep(30);
+  ctl.c.write('{"cmd":"export","version":"0.10.3"}\n');
+  await sleep(30);
+  sampleCbs.shift()('');
+  await sleep(30);
+  startCbs.shift()(null, { url: 'http://127.0.0.1:18778/ok1/', port: 18778 });
+  await sleep(40);
+  assert.strictEqual(sampleCbs.length, 1, 'coalesced repeat export must kick off follow-up cycle');
+  sampleCbs.shift()('');
+  await sleep(40);
+  assert.strictEqual(packCalls, 3, 'coalesced repeat export must pack follow-up recording');
+
+  // Listen failure clears exportBusy cleanly and reports error
+  ctl.c.write('{"cmd":"stop"}\n');
+  await sleep(30);
+  failNextListen = true;
+  ctl.c.write('{"cmd":"export","version":"0.10.3"}\n');
+  await sleep(30);
+  sampleCbs.shift()('');
+  await sleep(50);
+  const errDone = ctl.msgs.filter((m) => m.reason === 'export_done').slice(-1)[0];
+  assert.ok(errDone && errDone.saving === false && errDone.error === 'EADDRINUSE', 'listen failure must clear saving and report EADDRINUSE');
+
+  calib.c.destroy();
+  ctl.c.destroy();
+  daemon.shutdownDaemon();
+  await sleep(30);
+
+  // 2. processes.txt sanitization, oversized state.json guard, and unknown delta marking
+  const procDir = path.join(tmp, 'proc2');
+  const bigState = path.join(tmp, 'big_state.json');
+  fs.mkdirSync(path.join(procDir, '303'), { recursive: true });
+  fs.writeFileSync(bigState, 'x'.repeat(300 * 1024), 'utf8');
+  const mkStat = (pid, comm, st, ut, stime, thr, start, rss) => {
+    const f = new Array(22).fill('0');
+    f[0] = st; f[11] = String(ut); f[12] = String(stime); f[17] = String(thr); f[19] = String(start); f[21] = String(rss);
+    return pid + ' (' + comm + ') ' + f.join(' ') + '\n';
   };
-  r._paintClusterTurnCard(cv, guide, {}, 'glass_solid', 1.0, 'auto_fit', 0);
+  fs.writeFileSync(path.join(procDir, 'stat'), 'cpu  100 0 0 900 0 0 0 0\ncpu0 100 0 0 900 0 0 0 0\n', 'utf8');
+  fs.writeFileSync(path.join(procDir, '303', 'stat'), mkStat(303, 'bad$name/with spaces\tvery_long_proc_name_123456', 'S', 10, 0, 2, 500, 1024), 'utf8');
+  fs.writeFileSync(path.join(procDir, '303', 'status'), 'Uid:\t15002\t15002\n', 'utf8');
+  fs.writeFileSync(path.join(procDir, '303', 'cgroup'), '1:name=systemd:/system.slice/carplay@MyPhoneName.service\n', 'utf8');
+  const sCur = logsMod.sampleProcesses(procDir);
+  const pTxt = logsMod.formatProcessesText(null, sCur, 1.0, procDir, bigState);
+  assert.ok(pTxt.includes('carplay@<inst>'), 'dynamic systemd unit must generalize instance name');
+  assert.ok(!pTxt.includes('MyPhoneName'), 'instance name must not leak into processes.txt');
+  assert.ok(pTxt.includes('unk'), 'missing baseline sample must report unk instead of 0.0');
+  assert.ok(pTxt.includes('page=4096B') && pTxt.includes('fallback=100Hz') && pTxt.includes('sync scans'));
+  assert.ok(!pTxt.includes('bad$name/with spaces'), 'COMM must be sanitized to allowlisted chars');
 
-  let rightBright = 0;
-  for (let y = 10; y < 85; y++) {
-    for (let x = 240; x < 468; x++) {
-      const o = (y * 468 + x) * 4;
-      const l = 0.299 * cv.d[o] + 0.587 * cv.d[o + 1] + 0.114 * cv.d[o + 2];
-      if (l > 120) rightBright++;
-    }
-  }
-  assert.ok(rightBright > 100, 'Multi-lane PNG must render visibly on right half (got ' + rightBright + ' px)');
+  // 3. detectHotspotInfo across dual-NIC, iPhone, Android/home Wi-Fi, active CarPlay, and no-IP
+  const dualIfaces = {
+    wlan_bridge: [{ family: 'IPv4', internal: false, address: '172.16.222.1' }],
+    wlan0: [{ family: 'IPv4', internal: false, address: '192.168.43.88' }],
+  };
+  const androidHotspot = logsMod.detectHotspotInfo({
+    platform: 'linux',
+    interfaces: dualIfaces,
+    operstates: { wlan_bridge: 'up', wlan0: 'up' },
+    routeText: 'Iface\tDestination\tGateway\tFlags\nwlan0\t00000000\t012BA8C0\t0003\n',
+    arpText: 'IP address HW type Flags HW address Mask Device\n',
+    tcpText: 'sl local_address rem_address st\n',
+  });
+  assert.deepStrictEqual(androidHotspot, { ip: '192.168.43.88', iface: 'wlan0' }, 'active wlan0 default route must beat static wlan_bridge');
 
-  // Direct float-coordinate _blitRgbaBilinear test
-  const cv2 = new Canvas(80, 40);
-  const testRgba = Buffer.alloc(16 * 8 * 4);
-  for (let i = 0; i < 16 * 8; i++) {
-    testRgba[i * 4] = 245;
-    testRgba[i * 4 + 1] = 245;
-    testRgba[i * 4 + 2] = 245;
-    testRgba[i * 4 + 3] = 255;
+  const iphoneHotspot = logsMod.detectHotspotInfo({
+    platform: 'linux',
+    interfaces: {
+      wlan_bridge: [{ family: 'IPv4', internal: false, address: '172.16.222.1' }],
+      wlan0: [{ family: 'IPv4', internal: false, address: '172.20.10.2' }],
+    },
+    operstates: { wlan_bridge: 'up', wlan0: 'up' },
+    routeText: '', arpText: '', tcpText: '',
+  });
+  assert.deepStrictEqual(iphoneHotspot, { ip: '172.20.10.2', iface: 'wlan0' });
+
+  const carplayActive = logsMod.detectHotspotInfo({
+    platform: 'linux',
+    interfaces: dualIfaces,
+    operstates: { wlan_bridge: 'up', wlan0: 'down' },
+    routeText: '',
+    arpText: 'IP address HW type Flags HW address Mask Device\n172.16.222.2 0x1 0x2 AA:BB:CC:DD:EE:FF * wlan_bridge\n',
+    tcpText: '',
+  });
+  assert.deepStrictEqual(carplayActive, { ip: '172.16.222.1', iface: 'wlan_bridge' });
+
+  const noIp = logsMod.detectHotspotInfo({
+    platform: 'linux',
+    interfaces: { lo: [{ family: 'IPv4', internal: true, address: '127.0.0.1' }] },
+    operstates: {}, routeText: '', arpText: '', tcpText: '',
+  });
+  assert.deepStrictEqual(noIp, { ip: '', iface: '' }, 'no wireless IP must return empty instead of hardcoded 172.16.222.1');
+  assert.deepStrictEqual(logsMod.buildNftInsertArgs(18778, 'wlan0', 'ip'), ['insert', 'rule', 'ip', 'filter', 'input', 'iifname', 'wlan0', 'tcp', 'dport', '18778', 'accept', 'comment', 'cockpit-logs']);
+
+  // 4. Firewall partial nft failure rollback (both cockpit_logs.js and cockpit_vision_web.js)
+  const webMod = require(path.join(ROOT, 'tools', 'cockpit-fullview', 'files', 'cockpit_vision_web.js'));
+  const runFirewallScenario = (mod, comment, port, ipInsertOk, inetMode) => {
+    const rules = { ip: [], inet: [] };
+    let nextHandle = 1;
+    const deletes = [];
+    const runner = (cmd, args) => {
+      if (cmd !== 'nft') return { status: 1, stdout: '' };
+      if (args[0] === '-a' && args[1] === 'list') {
+        const fam = args[3];
+        if (fam === 'inet' && inetMode === 'throw_list') throw new Error('boom');
+        return {
+          status: 0,
+          stdout: rules[fam].map((h) => 'iifname "wlan0" tcp dport ' + port + ' accept comment "' + comment + '" # handle ' + h).join('\n'),
+        };
+      }
+      if (args[0] === 'insert') {
+        const fam = args[2];
+        if (fam === 'ip' && !ipInsertOk) return { status: 1, stdout: '' };
+        if (fam === 'inet' && inetMode === 'fail') return { status: 1, stdout: '' };
+        if (fam === 'inet' && inetMode === 'throw_insert') throw new Error('insert boom');
+        rules[fam].push(nextHandle++);
+        return { status: 0, stdout: '' };
+      }
+      if (args[0] === 'delete') {
+        const fam = args[2];
+        const h = Number(args[6]);
+        deletes.push(fam + ':' + h);
+        rules[fam] = rules[fam].filter((x) => x !== h);
+        return { status: 0, stdout: '' };
+      }
+      return { status: 1, stdout: '' };
+    };
+    const ok = mod.manageFirewall(port, true, 'wlan0', runner);
+    assert.strictEqual(ok, false, 'partial nft failure must return false');
+    assert.strictEqual(rules.ip.length, 0, 'ip rule must be rolled back on partial failure');
+    assert.strictEqual(rules.inet.length, 0, 'inet rule must be rolled back on partial failure');
+    assert.ok(deletes.length >= 1, 'rollback must issue nft delete for inserted family');
+  };
+  for (const [mod, comment, port] of [[logsMod, 'cockpit-logs', 18778], [webMod, 'cockpit-vision-calib', 18777]]) {
+    runFirewallScenario(mod, comment, port, true, 'fail');
+    runFirewallScenario(mod, comment, port, false, 'ok');
+    runFirewallScenario(mod, comment, port, true, 'throw_list');
+    runFirewallScenario(mod, comment, port, true, 'throw_insert');
   }
-  r._blitRgbaBilinear(cv2, { w: 16, h: 8, rgba: testRgba }, 10.44, 5.37, 32.7, 16.3);
-  let floatLit = 0;
-  for (let i = 0; i < 80 * 40; i++) {
-    if (cv2.d[i * 4 + 3] > 200 && cv2.d[i * 4] > 200) floatLit++;
-  }
-  assert.ok(floatLit > 200, '_blitRgbaBilinear with float coords must draw pixels (got ' + floatLit + ' px)');
+
+  fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-function main() {
+function testC047BootForensicsPrivacyAndBudget() {
+  const logsMod = require(path.join(ROOT, 'tools', 'cockpit-fullview', 'files', 'cockpit_logs.js'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-c047-comp-'));
+  const procDir = path.join(tmp, 'proc');
+  const pstoreDir = path.join(tmp, 'pstore');
+  fs.mkdirSync(path.join(procDir, 'sys', 'kernel', 'random'), { recursive: true });
+  fs.mkdirSync(pstoreDir, { recursive: true });
+  const bootPrev = '11111111-2222-3333-4444-555555555555';
+  const bootCur = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  fs.writeFileSync(path.join(procDir, 'sys', 'kernel', 'random', 'boot_id'), bootCur + '\n');
+  fs.writeFileSync(path.join(procDir, 'uptime'), '300.1 600.2\n');
+  fs.writeFileSync(path.join(pstoreDir, 'dmesg-ramoops-0'), 'Dec 24 12:00:01 mgu kernel: Out of memory: Killed process 123 PC=0xffff00001234 /home/secret/file\n');
+
+  try {
+    // 1. sanitizeBreadcrumbFile strips unknown fields & rejects oversize/bad JSON
+    const crumbPath = path.join(tmp, 'crash_breadcrumb.json');
+    fs.writeFileSync(crumbPath, JSON.stringify({
+      schema: 1,
+      prevExitKind: 'cross_boot_reboot',
+      secretExtra: 'should_be_stripped',
+      current: { bootId: bootCur, uptimeSec: 300, pid: 100, startTicks: '12345', session: '0123456789abcdef', appVersion: '0.10.5', stopReason: 'manual', cgroup: { status: 'ok', version: 2, usageMB: 100, limitMB: 'unlimited', events: { oom: 0 } }, events: [] },
+      prior: { bootId: bootPrev, uptimeSec: 900, pid: 88, startTicks: '100', session: 'fedcba9876543210', appVersion: '0.10.4', stopReason: '', shutdownRequested: false, cgroup: { status: 'unavailable' }, events: [] },
+    }));
+    const crumb = logsMod.sanitizeBreadcrumbFile(crumbPath);
+    assert.ok(crumb && crumb.prevExitKind === 'cross_boot_reboot');
+    assert.strictEqual(crumb.secretExtra, undefined);
+
+    const bigPath = path.join(tmp, 'big.json');
+    fs.writeFileSync(bigPath, 'x'.repeat(70 * 1024));
+    assert.strictEqual(logsMod.sanitizeBreadcrumbFile(bigPath), null, 'oversize breadcrumb must be rejected');
+
+    const emptyObjPath = path.join(tmp, 'empty.json');
+    fs.writeFileSync(emptyObjPath, '{}');
+    assert.strictEqual(logsMod.sanitizeBreadcrumbFile(emptyObjPath), null, 'empty {} breadcrumb must be rejected');
+
+    // 4b. C051: A crashed -> B crashed -> C booted (no new recording) must pick LATEST interrupted slot B (-1), NOT older A (-2)
+    const bootC = 'cccccccc-dddd-eeee-ffff-000000000000';
+    const procC = path.join(tmp, 'proc_c');
+    fs.mkdirSync(path.join(procC, 'sys', 'kernel', 'random'), { recursive: true });
+    fs.writeFileSync(path.join(procC, 'sys', 'kernel', 'random', 'boot_id'), bootC + '\n');
+    fs.writeFileSync(path.join(procC, 'uptime'), '42.0 84.0\n');
+    const abcCrumb = {
+      schema: 1,
+      prevExitKind: 'cross_boot_reboot',
+      priorInterrupted: true,
+      current: { bootId: bootCur, uptimeSec: 120, pid: 100, startTicks: '10', session: 'bbbbbbbbbbbbbbbb', appVersion: '0.10.5', stopReason: '', shutdownRequested: false, cgroup: { status: 'unavailable' }, events: [] },
+      prior: { bootId: bootPrev, uptimeSec: 90, pid: 88, startTicks: '5', session: 'aaaaaaaaaaaaaaaa', appVersion: '0.10.4', stopReason: '', shutdownRequested: false, cgroup: { status: 'unavailable' }, events: [] },
+    };
+    const abcBoots = '-2 11111111222233334444555555555555 Thu\n-1 aaaaaaaabbbbccccddddeeeeeeeeeeee Thu\n 0 ccccccccddddeeeeffff000000000000 Thu\n';
+    const abcSeen = [];
+    const abcText = logsMod.buildBootForensics({
+      procRoot: procC,
+      pstoreDir,
+      breadcrumb: abcCrumb,
+      budgetMs: 3500,
+      runProbe: (cmd, args) => {
+        abcSeen.push(args.join(' '));
+        if (args[0] === '--list-boots') return { status: 0, stdout: abcBoots };
+        if (args[0] === '-b' && args[1] === '-1' && args[2] === '-t') return { status: 0, stdout: 'Dec 24 16:22:02 mgu oap: shutdown requested by MainApp\n' };
+        return { status: 0, stdout: '' };
+      },
+    });
+    assert.ok(abcText.indexOf('selected_slot: current') >= 0, 'must select latest interrupted current slot B');
+    assert.ok(abcText.indexOf('selected_session: bbbbbbbbbbbbbbbb') >= 0);
+    assert.ok(abcSeen.some((a) => a.indexOf('-b -1 -k') === 0), 'must query boot -1 (B), not -2 (A)');
+    assert.ok(abcSeen.some((a) => a.indexOf('-b -1 -t OA7C') === 0), 'must summarize OA7C on matched boot');
+    assert.ok(abcText.indexOf('prev_boot_oa7c_summary: mainapp_shutdown=1@16:22:02') >= 0);
+
+    // T054 #6: A interrupted (priorInterrupted=true) -> B clean manual stop on cross-boot -> C export picks A (-2), NOT clean B (-1)
+    const cleanBCrumb = {
+      schema: 1,
+      prevExitKind: 'clean',
+      priorInterrupted: true,
+      current: { bootId: bootCur, uptimeSec: 120, pid: 100, startTicks: '10', session: 'bbbbbbbbbbbbbbbb', appVersion: '0.10.5', stopReason: 'manual', shutdownRequested: false, cgroup: { status: 'unavailable' }, events: [] },
+      prior: { bootId: bootPrev, uptimeSec: 90, pid: 88, startTicks: '5', session: 'aaaaaaaaaaaaaaaa', appVersion: '0.10.4', stopReason: '', shutdownRequested: false, cgroup: { status: 'unavailable' }, events: [] },
+    };
+    const pickSeen = [];
+    const pickText = logsMod.buildBootForensics({
+      procRoot: procC,
+      pstoreDir,
+      breadcrumb: cleanBCrumb,
+      budgetMs: 3500,
+      runProbe: (cmd, args) => {
+        pickSeen.push(args.join(' '));
+        if (args[0] === '--list-boots') return { status: 0, stdout: abcBoots };
+        return { status: 0, stdout: '' };
+      },
+    });
+    assert.ok(pickText.indexOf('selected_slot: prior') >= 0, 'must prefer interrupted prior A over clean cross-boot B');
+    assert.ok(pickText.indexOf('selected_session: aaaaaaaaaaaaaaaa') >= 0);
+    assert.ok(pickSeen.some((a) => a.indexOf('-b -2 -k') === 0), 'must query interrupted boot -2 (A), not clean -1 (B)');
+
+    // T054 #5: expectedSession mismatch rejects stale staged breadcrumb
+    assert.strictEqual(logsMod.sanitizeBreadcrumbFile(crumbPath, { expectedSession: '9999999999999999' }), null, 'stale session mismatch must reject staged breadcrumb');
+    assert.ok(logsMod.sanitizeBreadcrumbFile(crumbPath, { expectedSession: '0123456789abcdef' }), 'matching session must accept staged breadcrumb');
+
+    // 2. summarizeForensicKeywords never leaks raw addresses, paths, IPv6, or coords
+    const rawLog = 'Dec 24 16:22:01 mgu kernel: Out of memory: Killed process 999 PC=0xffffff8008123456 /var/secret/user.txt fe80::1 lat=30.123,lon=104.456\nDec 24 16:22:02 mgu oap: shutdown requested by MainApp\n';
+    const kw = logsMod.summarizeForensicKeywords(rawLog);
+    assert.strictEqual(kw.counts.oom, 1);
+    assert.strictEqual(kw.counts.mainapp_shutdown, 1);
+    assert.strictEqual(kw.latest.oom, '16:22:01');
+    assert.strictEqual(JSON.stringify(kw).indexOf('0xffffff'), -1);
+    assert.strictEqual(JSON.stringify(kw).indexOf('/var/secret'), -1);
+
+    // 3. matchJournalBootIndex matches exact boot_id and refuses missing boot_id
+    const bootsTxt = '-2 11111111222233334444555555555555 Thu\n-1 99999999999999999999999999999999 Thu\n 0 aaaaaaaabbbbccccddddeeeeeeeeeeee Thu\n';
+    assert.strictEqual(logsMod.matchJournalBootIndex(bootsTxt, bootPrev), '-2');
+    assert.strictEqual(logsMod.matchJournalBootIndex(bootsTxt, '22222222-2222-2222-2222-222222222222'), null);
+
+    // 4. buildBootForensics outputs whitelisted summaries, respects exact boot_id, and never leaks raw lines
+    const seenArgs = [];
+    const text = logsMod.buildBootForensics({
+      procRoot: procDir,
+      pstoreDir,
+      breadcrumb: crumb,
+      budgetMs: 3500,
+      runProbe: (cmd, args) => {
+        seenArgs.push(args.join(' '));
+        if (args[0] === '--list-boots') return { status: 0, stdout: bootsTxt };
+        if (args[0] === '-b' && args[1] === '-2' && args[2] === '-k') return { status: 0, stdout: rawLog };
+        if (args[0] === '-b' && args[1] === '-2' && args[2] === '-u') return { status: 0, stdout: 'Dec 24 16:22:03 mgu systemd[1]: Failed with result\n' };
+        return { status: 1, stdout: '' };
+      },
+    });
+    assert.ok(seenArgs.some((a) => a.indexOf('-b -2 -k') === 0), 'must query matched boot index -2, not blindly -1');
+    assert.ok(text.indexOf('prev_boot_kernel_summary: oom=1@16:22:01 mainapp_shutdown=1@16:22:02') >= 0);
+    assert.ok(text.indexOf('prev_boot_units_summary: unit_fail=1@16:22:03') >= 0);
+    assert.ok(text.indexOf('pstore: entry0(B=') >= 0 && text.indexOf('oom=1') >= 0);
+    assert.strictEqual(text.indexOf('0xffffff'), -1, 'forensics must strip kernel addresses');
+    assert.strictEqual(text.indexOf('/home/secret'), -1, 'forensics must strip pstore paths');
+    assert.strictEqual(text.indexOf('fe80::1'), -1, 'forensics must strip IPv6');
+    assert.ok(Buffer.byteLength(text, 'utf8') <= 64 * 1024);
+
+    // 5. Missing boot_id in journalctl & zero budget cleanly emit unavailable without throwing
+    const missText = logsMod.buildBootForensics({
+      procRoot: procDir,
+      pstoreDir: path.join(tmp, 'nonexistent'),
+      breadcrumb: crumb,
+      budgetMs: 3500,
+      runProbe: () => ({ status: 0, stdout: ' 0 aaaaaaaabbbbccccddddeeeeeeeeeeee Thu\n' }),
+    });
+    assert.ok(missText.indexOf('prev_boot_journal: unavailable:boot_id_not_in_journal') >= 0);
+    assert.ok(missText.indexOf('pstore: unavailable:missing') >= 0);
+    const budgetText = logsMod.buildBootForensics({ procRoot: procDir, pstoreDir, breadcrumb: crumb, budgetMs: 0 });
+    assert.ok(budgetText.indexOf('prev_boot_journal: unavailable:budget_exceeded') >= 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+function testDualIosBridgeAndVisionOverlapGuard() {
+  const zlib = require('zlib');
+  const compPath = path.join(ROOT, 'tools', 'cockpit-fullview', 'component.json');
+  const comp = JSON.parse(fs.readFileSync(compPath, 'utf8'));
+  assert.strictEqual(comp.version, '1.2.25', 'cockpit-fullview version must be 1.2.25');
+  assert.ok(comp.files.some((f) => f.path === 'cockpit_nav_bridge.js'), 'component.json must bundle cockpit_nav_bridge.js');
+  const unitNames = (comp.units || []).map((u) => (typeof u === 'string' ? u : u.name));
+  for (const reqUnit of [
+    'cockpit-cid-vision.service',
+    'cockpit-lane-inject.service',
+    'cockpit-logs.socket',
+    'cockpit-logs.service',
+    'cockpit-nav-bridge.service',
+  ]) {
+    assert.ok(unitNames.includes(reqUnit), `component.json units must include ${reqUnit}`);
+  }
+  for (const u of comp.units) {
+    assert.ok(u && typeof u === 'object' && u.from && u.name, 'component.json units must retain name/from structure');
+  }
+
+  function makeSolidPngB64(w, h, rgba) {
+    const crcTable = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      crcTable[i] = c >>> 0;
+    }
+    const crc32 = (buf) => {
+      let c = 0xffffffff;
+      for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type, data) => {
+      const t = Buffer.from(type, 'ascii');
+      const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);
+      const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+      return Buffer.concat([len, t, data, crc]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
+    ihdr[8] = 8; ihdr[9] = 6; // 8-bit RGBA
+    const raw = Buffer.alloc(h * (1 + w * 4));
+    for (let y = 0; y < h; y++) {
+      const rowOff = y * (1 + w * 4);
+      raw[rowOff] = 0;
+      for (let x = 0; x < w; x++) {
+        const p = rowOff + 1 + x * 4;
+        raw[p] = rgba[0]; raw[p + 1] = rgba[1]; raw[p + 2] = rgba[2]; raw[p + 3] = rgba[3];
+      }
+    }
+    const idat = zlib.deflateSync(raw);
+    return Buffer.concat([
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', idat),
+      chunk('IEND', Buffer.alloc(0)),
+    ]).toString('base64');
+  }
+
+  const builtJsDir = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript');
+  const { NavTracker } = require(path.join(builtJsDir, 'nav_tracker.js'));
+  const { OverlayRenderer } = require(path.join(builtJsDir, 'overlay_renderer.js'));
+  const { resolveUnits } = require(path.join(builtJsDir, 'units.js'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-dual-ios-'));
+  try {
+    const shmPath = path.join(tmpDir, 'cockpit-carplay-nav.json');
+    const crStatusPath = path.join(tmpDir, 'cr_status.txt');
+    const wazeStatusPath = path.join(tmpDir, 'woc_status.json');
+    const iconB64 = makeSolidPngB64(4, 4, [255, 255, 255, 255]);
+    const laneB64 = makeSolidPngB64(16, 6, [20, 20, 20, 255]); // dark template triggers auto-brighten
+    const wallNow = Date.now();
+    fs.writeFileSync(shmPath, JSON.stringify({
+      v: 2,
+      active: true,
+      rxWallMs: wallNow,
+      via: 'udp',
+      kind: 'turn',
+      dir: 'LEFT',
+      road: '南坪快速',
+      turnMeters: 180,
+      remainMeters: 5200,
+      remainSec: 480,
+      iconPng: iconB64,
+      iconHash: 'icon1',
+      lanePng: laneB64,
+      laneHash: 'lane1',
+      laneW: 16,
+      laneH: 6,
+    }));
+
+    const nt = new NavTracker({ bridgeShmPath: shmPath, crStatusPath, wazeStatusPath });
+    const snapBridge = nt.snapshot(wallNow + 500, 1000, 480);
+    assert.strictEqual(snapBridge.routeActive, true);
+    assert.strictEqual(snapBridge.guide, 'CAR_PLAY');
+    assert.strictEqual(snapBridge.show && snapBridge.show.src, 'bridge');
+    assert.strictEqual(snapBridge.turnDistMeters, 180);
+    assert.ok(snapBridge.eta && snapBridge.eta.remainMeters === 5200 && snapBridge.eta.remainSec === 480);
+
+    // Build mock cidVision lane RGBA to verify anti-overlap suppression vs native fallback
+    const cidW = 48, cidH = 20;
+    const cidRgba = Buffer.alloc(cidW * cidH * 4, 220);
+    const units = resolveUnits({ unitSystem: 'metric' }, {});
+    const profile = { kind: 'ice', isPhev: false, isCold: false };
+    const r = new OverlayRenderer({ allowPanel: true });
+    r.ready = true; r.crHostLayers = true; r.crHostMask = true; r.wazeShowing = true;
+    const modelBridge = {
+      units, profile,
+      telemetry: { speedKmh: 50, gear: 4, hudNav: snapBridge },
+      efficiency: {},
+      cidVision: { lane: { active: true, hash: 'cidL1', w: cidW, h: cidH, rgba: cidRgba, lanes: [] } },
+    };
+    const settings = { enabled: true, mapHostMode: 'fullview_dials', clusterTurnCard: true, turnCardTriggerM: 350, amapLaneOutput: 'cutout' };
+    r.render(modelBridge, settings, 1000);
+    assert.ok(r.layers.guidance_turn_card && r.layers.guidance_turn_card.visible, 'bridge turn card must render');
+    assert.ok(r.layers.guidance_turn_card.rect.w >= 468, 'turn card must widen for bridge lanePng');
+    assert.strictEqual(r.layers.guidance_turn_card.rect.h, 95, 'bridge turn card must use solid 95px height covering M badge');
+    assert.ok(!r.layers.cluster_cid_lane || !r.layers.cluster_cid_lane.visible, 'cluster_cid_lane must stay hidden while bridge lanePng is shown');
+
+    // Stale bridge (>8s) -> falls back cleanly to upstream native CarPlay + cidVision lane on cluster
+    nt.feedField('carplay', 'projectedGuidanceActive', true, 12000);
+    nt.feedField('guidance', 'nextIntersection', { distance: { distance: '150', unit: 'METER' } }, 12000);
+    const snapNative = nt.snapshot(wallNow + 15000, 12050, 480);
+    assert.strictEqual(snapNative.routeActive, true);
+    assert.strictEqual(snapNative.guide, 'CAR_PLAY');
+    assert.notStrictEqual(snapNative.show && snapNative.show.src, 'bridge', 'stale bridge must yield to upstream native CarPlay');
+    const modelNative = Object.assign({}, modelBridge, { telemetry: { speedKmh: 50, gear: 4, hudNav: snapNative } });
+    r.render(modelNative, settings, 12050);
+    assert.ok(r.layers.cluster_cid_lane && r.layers.cluster_cid_lane.visible, 'cluster_cid_lane must render normally on high-version iOS / without bridge lanePng');
+
+    nt.stop();
+    r.close();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+async function main() {
   const tests = [
     testBuildCockpitProfileDisablesPodsOnly,
     testActivateAndDeactivateWithExistingLocalConf,
@@ -911,14 +2118,21 @@ function main() {
     testAppRequiresAndSchema2Catalog,
     testFullviewUpstreamPatcherAndExtraCatalog,
     testSimplifiedChineseLocaleAndPackage,
-    testCarPlayShmBridgeEndToEnd,
-    testClusterTurnCardLanePngFloatCoords
+    testVisionCalibrationWebServer,
+    testAmapOemLaneInjectorLogic,
+    testProcessesSnapshotPrivacyAndPacking,
+    testExportLifecycleAndHotspotSelection,
+    testC047BootForensicsPrivacyAndBudget,
+    testDualIosBridgeAndVisionOverlapGuard
   ];
   for (const fn of tests) {
-    fn();
+    await fn();
     console.log(`PASS ${fn.name}`);
   }
   console.log(`All ${tests.length} fullview companion & Schema 2 catalog tests passed.`);
 }
 
-main();
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

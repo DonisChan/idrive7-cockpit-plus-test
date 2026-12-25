@@ -1,0 +1,20 @@
+[Unit]
+Description=Cockpit+ On-Demand Diagnostic Log Collector & QR Web Exporter
+RequiresMountsFor=/var/opt
+Requires=cockpit-logs.socket
+After=local-fs.target cockpit-logs.socket
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/bin/node /var/opt/cockpit-fullview/current/cockpit_logs.js
+ExecStopPost=-/usr/bin/node /var/opt/cockpit-fullview/current/cockpit_logs.js --cleanup-fw
+Nice=15
+LimitCORE=1
+TimeoutStopSec=15
+Restart=no
+StandardOutput=journal
+StandardError=journal

@@ -564,11 +564,29 @@ function detectSystemLanguage(app, rhmi) {
             try { if (typeof bundle.getString === 'function') probes.push(bundle.getString('SID_APP_LANG_DETECT')); } catch (e) {}
             if (bundle.strings && bundle.strings.SID_APP_LANG_DETECT) probes.push(bundle.strings.SID_APP_LANG_DETECT);
         }
+        const screens = (SPEC && SPEC.screens) || [];
+        for (let i = 0; i < screens.length; i++) {
+            try {
+                const c = typeof rhmi.getByName === 'function' ? rhmi.getByName(screens[i].name + '_TITLE') : null;
+                const sb = c && typeof c.getStringBundle === 'function' ? c.getStringBundle() : null;
+                if (sb) {
+                    if (typeof sb.getLanguage === 'function') probes.push(sb.getLanguage());
+                    probes.push(sb.language, sb.currentLanguage);
+                    if (typeof sb.getString === 'function') probes.push(sb.getString('SID_APP_LANG_DETECT'));
+                    if (sb.strings && sb.strings.SID_APP_LANG_DETECT) probes.push(sb.strings.SID_APP_LANG_DETECT);
+                }
+            } catch (e) {}
+        }
     }
-    probes.push(process.env.HMI_LANGUAGE, process.env.BMW_LANGUAGE, process.env.LC_ALL, process.env.LANG);
+    probes.push(process.env.HMI_LANGUAGE, process.env.BMW_LANGUAGE);
     for (let i = 0; i < probes.length; i++) {
         const norm = normalizeLanguage(probes[i]);
         if (norm) return norm;
+    }
+    const envProbes = [process.env.LC_ALL, process.env.LANG];
+    for (let i = 0; i < envProbes.length; i++) {
+        const norm = normalizeLanguage(envProbes[i]);
+        if (norm === 'zh-CN' || norm === 'zh-TW') return norm;
     }
     return null;
 }
@@ -610,10 +628,31 @@ async function runInner(impl) {
         setSystemLanguage(detectedLang);
         log.info('detected system language: ' + detectedLang);
     }
+    const settings = new Settings(SPEC.settings);
+    if (detectedLang) {
+        if (settings.values._lastDetectedLang !== detectedLang) {
+            settings.values._lastDetectedLang = detectedLang;
+            if (fs.existsSync(settings.file)) {
+                try { fs.writeFileSync(settings.file, JSON.stringify(settings.values, null, 1)); } catch (e) { /* read-only */ }
+            }
+        }
+    } else if (settings.values._lastDetectedLang) {
+        const cached = normalizeLanguage(settings.values._lastDetectedLang);
+        if (cached) {
+            setSystemLanguage(cached);
+            log.info('restored cached system language: ' + cached);
+        }
+    }
+    setLanguage(settings.get('uiLanguage') || 'auto');
     const sysLangHandlers = [];
     const onSysLang = (raw) => {
         const norm = normalizeLanguage(raw);
-        if (!norm || norm === getSystemLanguage()) return;
+        if (!norm) return;
+        if (settings.values._lastDetectedLang !== norm) {
+            settings.values._lastDetectedLang = norm;
+            try { fs.writeFileSync(settings.file, JSON.stringify(settings.values, null, 1)); } catch (e) { /* read-only */ }
+        }
+        if (norm === getSystemLanguage()) return;
         setSystemLanguage(norm);
         log.info('system language changed: ' + norm);
         sysLangHandlers.forEach((fn) => { try { fn(norm); } catch (e) { log.warn('sysLang: ' + e); } });
@@ -625,11 +664,12 @@ async function runInner(impl) {
     if (app.rhmiApplication && typeof app.rhmiApplication.on === 'function') {
         app.rhmiApplication.on('languageChanged', onSysLang);
     }
-    const settings = new Settings(SPEC.settings);
+    const reportSystemLanguage = (raw) => onSysLang(raw);
+    const onSystemLanguageChange = (fn) => { if (typeof fn === 'function') sysLangHandlers.push(fn); };
     let background = null;
     if (impl && impl.background) {
         try {
-            background = await impl.background({ app, log, settings, signals: require('./signals'), spec: SPEC, dataDir: DATA_DIR });
+            background = await impl.background({ app, log, settings, signals: require('./signals'), spec: SPEC, dataDir: DATA_DIR, reportSystemLanguage, onSystemLanguageChange });
         } catch (e) { log.error('background start: ' + (e && e.stack || e)); }
         if (!app.rhmiApplication) { log.info('no screens for this start: running in the background'); return; }
     }
@@ -649,7 +689,8 @@ async function runInner(impl) {
         app, ui, settings, log, spec: SPEC, dataDir: DATA_DIR, display, widget, background,
         signals: require('./signals'),
         theme: () => themes.theme(settings.get('theme')),
-        onSystemLanguageChange(fn) { if (typeof fn === 'function') sysLangHandlers.push(fn); },
+        reportSystemLanguage,
+        onSystemLanguageChange,
         /**
          * controller.grab(true): the iDrive controller's knob, press and tilt go to this app only
          * (the HMI stops moving its focus or opening its menus); BACK, MENU and the touchscreen
