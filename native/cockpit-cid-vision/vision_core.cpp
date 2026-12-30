@@ -1550,7 +1550,7 @@ std::string detectNavApp(const uint8_t *frame, uint32_t fw, uint32_t fh, PixelFo
             if ((cB <= 60 && (int)cB >= (int)cR + 6 && (int)cB > (int)cG + 3) ||
                 (mx < 28 && (int)cB >= (int)cR + 3 && (int)cB >= (int)cG + 2)) {
                 amapDark++;
-            } else if (mx >= 28 && ((mx <= 58 && ch <= 14) || lumaOf(cR, cG, cB) >= 176)) {
+            } else if (mx >= 22 && ((mx <= 60 && ch <= 14) || lumaOf(cR, cG, cB) >= 176)) {
                 baiduNeutral++;
             }
             // Neutral very dark pixels (mx < 28 without blue bias) stay in `samples` as unknown,
@@ -2289,8 +2289,8 @@ void VisionPipeline::processFrame(const uint8_t *frame, uint32_t fw, uint32_t fh
     const bool allowLane = needLane && (appName == "amap");
 
     auto sameBox = [](const RoiPct &a, const RoiPct &b) {
-        return std::fabs(a.x-b.x) < 2 && std::fabs(a.y-b.y) < 2 &&
-               std::fabs(a.w-b.w) < 3 && std::fabs(a.h-b.h) < 3;
+        return std::fabs(a.x-b.x) < 2.5f && std::fabs(a.y-b.y) < 3.5f &&
+               std::fabs(a.w-b.w) < 3.5f && std::fabs(a.h-b.h) < 6.0f;
     };
     // Run junction detection FIRST so its real bottom edge anchors sub-junction lane bar search!
     JunctionResult curJunc;
@@ -2311,7 +2311,7 @@ void VisionPipeline::processFrame(const uint8_t *frame, uint32_t fw, uint32_t fh
         } else {
             juncMissStreak_++;
             juncHitStreak_ = 0;
-            if (curJunc.media || juncMissStreak_ >= 2) {
+            if (curJunc.media || juncMissStreak_ >= 4) {
                 juncCommitted_ = false;
                 lastJunc_ = JunctionResult();
             }
@@ -2319,7 +2319,7 @@ void VisionPipeline::processFrame(const uint8_t *frame, uint32_t fw, uint32_t fh
     } else {
         juncHitStreak_ = 0;
         juncMissStreak_++;
-        if (!needJunc || juncMissStreak_ >= 2) {
+        if (!needJunc || juncMissStreak_ >= 4) {
             juncCommitted_ = false;
             lastJunc_ = JunctionResult();
         }

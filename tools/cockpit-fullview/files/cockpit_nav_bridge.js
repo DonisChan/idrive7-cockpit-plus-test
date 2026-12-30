@@ -20,11 +20,9 @@ var SHM_PATH = process.env.COCKPIT_NAV_SHM || '/dev/shm/cockpit-carplay-nav.json
 var FW_COMMENT = 'cockpit-nav-bridge';
 var SUBNET_CIDR = '172.16.222.0/24';
 var CARPLAY_UID = 13002;
-var FW_CHECK_MS = 25000;
-var HTTP_POLL_MS = 2000;
+var FW_CHECK_MS = 60000;
 
 var INPUT_RULE = ['ip', 'saddr', SUBNET_CIDR, 'udp', 'dport', String(PORT), 'accept', 'comment', '"' + FW_COMMENT + '"'];
-var OUTPUT_RULE = ['ip', 'daddr', SUBNET_CIDR, 'tcp', 'dport', String(PORT), 'accept', 'comment', '"' + FW_COMMENT + '"'];
 
 function log(msg) {
   console.log('[cockpit-nav-bridge] ' + msg);
@@ -80,13 +78,11 @@ function ensureChainRule(chain, ruleTokens, done) {
       done(err.absent ? null : err, 'absent');
       return;
     }
-    var rules = out.split('\n').filter(function (l) {
-      return /# handle \d+\s*$/.test(l) && !/^\s*(chain|table)\b/.test(l);
+    var mine = out.split('\n').filter(function (l) {
+      return /# handle \d+\s*$/.test(l) && l.indexOf('comment "' + FW_COMMENT + '"') >= 0;
     });
-    var mine = rules.filter(function (l) {
-      return l.indexOf('comment "' + FW_COMMENT + '"') >= 0;
-    });
-    if (mine.length === 1 && rules[0] === mine[0]) {
+    // Keep existing single rule in place without fighting CarPlay/vision rules for chain position 0
+    if (mine.length === 1) {
       done(null, 'kept');
       return;
     }
@@ -100,9 +96,7 @@ function ensureChainRule(chain, ruleTokens, done) {
 
 function ensureAllFirewallRules(cb) {
   ensureChainRule('input', INPUT_RULE, function () {
-    ensureChainRule('output', OUTPUT_RULE, function () {
-      if (cb) cb();
-    });
+    if (cb) cb();
   });
 }
 
@@ -225,8 +219,6 @@ function sanitizePayload(rawObj, via, peer) {
 function runDaemon() {
   var lastSig = '';
   var lastWriteMs = 0;
-  var lastUdpRxMs = 0;
-  var httpBusy = false;
   var stopping = false;
 
   function commitPayload(clean) {
@@ -258,12 +250,11 @@ function runDaemon() {
     try { parsed = JSON.parse(msg.toString('utf8')); } catch (e) { return; }
     var clean = sanitizePayload(parsed, 'udp', rinfo && rinfo.address);
     if (clean) {
-      lastUdpRxMs = Date.now();
       commitPayload(clean);
     }
   });
   sock.bind(PORT, '0.0.0.0', function () {
-    log('listening UDP 0.0.0.0:' + PORT + ' -> ' + SHM_PATH);
+    log('listening UDP 0.0.0.0:' + PORT + ' -> ' + SHM_PATH + ' (passive mode, no TCP probe)');
   });
 
   ensureAllFirewallRules();
@@ -271,43 +262,10 @@ function runDaemon() {
     if (!stopping) ensureAllFirewallRules();
   }, FW_CHECK_MS);
 
-  var httpTimer = setInterval(function () {
-    if (stopping || httpBusy) return;
-    if (Date.now() - lastUdpRxMs < 2500) return;
-    var peers = findCarPlayPeerIps();
-    if (!peers.length) return;
-    var targetIp = peers[0];
-    httpBusy = true;
-    var req = http.get({
-      host: targetIp,
-      port: PORT,
-      path: '/nav',
-      timeout: 1200
-    }, function (res) {
-      var chunks = '';
-      res.setEncoding('utf8');
-      res.on('data', function (d) {
-        if (chunks.length < 16384) chunks += d;
-      });
-      res.on('end', function () {
-        httpBusy = false;
-        if (res.statusCode !== 200) return;
-        try {
-          var parsed = JSON.parse(chunks);
-          var clean = sanitizePayload(parsed, 'http', targetIp);
-          if (clean) commitPayload(clean);
-        } catch (e) { /* ignore */ }
-      });
-    });
-    req.on('timeout', function () { req.abort(); httpBusy = false; });
-    req.on('error', function () { httpBusy = false; });
-  }, HTTP_POLL_MS);
-
   function shutdown() {
     if (stopping) return;
     stopping = true;
     clearInterval(fwTimer);
-    clearInterval(httpTimer);
     try { sock.close(); } catch (e) { /* ignore */ }
     closeAllFirewallRules(function () {
       process.exit(0);
@@ -331,5 +289,6 @@ module.exports = {
   PORT: PORT,
   SHM_PATH: SHM_PATH,
   decodeProcIpv4: decodeProcIpv4,
-  sanitizePayload: sanitizePayload
+  sanitizePayload: sanitizePayload,
+  ensureChainRule: ensureChainRule
 };

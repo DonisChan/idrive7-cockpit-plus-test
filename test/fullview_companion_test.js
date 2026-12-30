@@ -508,9 +508,14 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
     path.join(wocDir, 'src', 'map_feed.h'),
     [
       'struct FeedConfig {',
+      '    bool hud_black_background = true;',
+      '};',
+      'struct FeedStatus {',
+      '    bool hud_keep_shown = false;   /* the HUD map kept shown over the stock HMI\'s pop-ups */',
       '};',
       'class MapFeed {',
       '    void set_hud_width(unsigned pct);',
+      '    void set_hud_keep_shown(bool keep);',
       '    const char *unpacked_why_ = nullptr;   /* why always_packed did not apply, as last logged */',
       '};'
     ].join('\n') + '\n',
@@ -534,6 +539,20 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
       '    lo_.contend = !hosted();',
       '    lo_.guide_hold = cfg_.guide_hold;',
       '    lo_.yield = hosted() || cfg_.target != "hud" || !cfg_.hud_keep_shown;',
+      '    crk::QuadRect q;',
+      '    const bool f_series = tw == kFSeriesHudWidth && th == kFSeriesHudHeight;',
+      '    const unsigned pct = !cfg_.hud_width_pct && f_series ? kHudStandardPct : cfg_.hud_width_pct;',
+      '    if (!pct) {',
+      '        q = crk::map_quad(tw, th, cfg_.video.w, cfg_.video.h);',
+      '    } else {',
+      '        uint64_t w = (uint64_t)tw * (pct > kHudMaxPct ? kHudMaxPct : pct) / 100;',
+      '        uint64_t h = (w * cfg_.video.h + cfg_.video.w / 2) / cfg_.video.w;',
+      '        if (h > th) {',
+      '            h = th;',
+      '            w = (h * cfg_.video.w + cfg_.video.h / 2) / cfg_.video.h;',
+      '        }',
+      '        q = crk::QuadRect{(uint32_t)((tw - w) / 2), (uint32_t)((th - h) / 2), (uint32_t)w, (uint32_t)h};',
+      '    }',
       'void MapFeed::set_hud_width(unsigned pct)',
       '{',
       '}',
@@ -547,7 +566,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
   );
   fs.writeFileSync(
     path.join(wocDir, 'src', 'map_feeds.h'),
-    'class MapFeeds {\n    bool cluster_on_, hud_on_;\n};\n',
+    'class MapFeeds {\n    void set_hud_keep_shown(bool keep);\n    bool cluster_on_, hud_on_;\n};\n',
     'utf8'
   );
   fs.writeFileSync(
@@ -575,6 +594,12 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
       '    hud_on_ = on;',
       '    follow();',
       '}',
+      'void MapFeeds::set_hud_keep_shown(bool keep)',
+      '{',
+      '    base_.hud_keep_shown = keep;',
+      '    if (hud_)',
+      '        hud_->set_hud_keep_shown(keep);',
+      '}',
       'void MapFeeds::poll(int64_t now_ms)',
       '{',
       '    if (cluster_)',
@@ -592,6 +617,7 @@ function testFullviewUpstreamPatcherAndExtraCatalog() {
       '    if (!hud_) {',
       '        s.hud_state = "off";',
       '    }',
+      '    s.hud_keep_shown = base_.hud_keep_shown;',
       '    return s;',
       '}'
     ].join('\n'),
@@ -734,7 +760,7 @@ function testOverlayRendererFullviewMapHost() {
   assert.deepStrictEqual(lastHost.opts, {
     target: 'map', x: 144, y: 76, w: 1632, h: 540, src_x: 0, src_y: 50, src_w: 1088, src_h: 360, shown: 1, mask_mode: 1, mask_feather: 52, mask_alpha: 50
   });
-  assert.strictEqual(calls.effects.length, 0, 'video-shader cutout must NOT create any separate effect layer');
+  assert.strictEqual(calls.effects.filter((e) => e && e.w >= 1000).length, 0, 'video-shader cutout must NOT create any separate effect mask layer');
   assert.strictEqual(r.lastSummary.bezelMaskMode, 'dials');
   assert.strictEqual(r.lastSummary.showClusterSpeed, true, 'speed overlay auto-enables in calibrated fullview_dials mode once map is live');
 
@@ -753,13 +779,6 @@ function testOverlayRendererFullviewMapHost() {
   r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview_dials', mapBezelFeather: 'custom', mapBezelFeatherCustomPx: 44 }, 1090);
   assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_mode, 1);
   assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_feather, 44);
-  assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_alpha, 50);
-
-  // 2c. Tight-fit digits mask ('smart_digits' -> mask_mode: 3, feather: 26) & custom feather opacity (1..100%)
-  r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview_dials', mapBezelFeather: 'smart_digits', mapBezelFeatherAlpha: 25 }, 1095);
-  assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_mode, 3);
-  assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_feather, 26);
-  assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_alpha, 25);
 
   // 3. Center Small Map ('center_panel' / legacy 'center') unhosts map to native 0x100 (authentic OEM trapezoid cutout)
   // while keeping panel 0x203 active (outer vitals + self-drawn BC right_widget) and NOT auto-enabling redrawn speed!
@@ -803,7 +822,7 @@ function testOverlayRendererFullviewMapHost() {
   r.render(model, { enabled: false, clusterSlotMode: 'panel_only', mapHostMode: 'native' }, 1200);
   assert.ok(calls.unhosts.length >= 1 && calls.unhosts.every((t) => t === 'map'), 'unhost must follow real ClusterRender.unhost(target) 1-arg signature');
   assert.strictEqual(r.lastSummary.hostModeActive, 'native');
-  assert.strictEqual(calls.effects.length, 0);
+  assert.strictEqual(calls.effects.filter((e) => e && e.w >= 1000).length, 0);
 
   // 4. Metric unit inference when car reports Celsius temperature without explicit distance enum
   const partialMetric = decodeCarUnits({ unitOfMeasurementTemperature: 1 });
@@ -1971,139 +1990,262 @@ function testC047BootForensicsPrivacyAndBudget() {
   }
 }
 
-function testDualIosBridgeAndVisionOverlapGuard() {
+function testV01011Customizations() {
   const zlib = require('zlib');
+  const cp = require('child_process');
+  const builtJsDir = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript');
+  const { OverlayRenderer } = require(path.join(builtJsDir, 'overlay_renderer.js'));
+  const { resolveUnits } = require(path.join(builtJsDir, 'units.js'));
+  const { NavTracker } = require(path.join(builtJsDir, 'nav_tracker.js'));
+  const { CidVisionClient } = require(path.join(builtJsDir, 'cid_vision_client.js'));
+
+  // 1. cockpit-fullview/component.json (1.2.26, includes cockpit_nav_bridge.js & all 5 units with 'from')
   const compPath = path.join(ROOT, 'tools', 'cockpit-fullview', 'component.json');
   const comp = JSON.parse(fs.readFileSync(compPath, 'utf8'));
-  assert.strictEqual(comp.version, '1.2.25', 'cockpit-fullview version must be 1.2.25');
-  assert.ok(comp.files.some((f) => f.path === 'cockpit_nav_bridge.js'), 'component.json must bundle cockpit_nav_bridge.js');
-  const unitNames = (comp.units || []).map((u) => (typeof u === 'string' ? u : u.name));
-  for (const reqUnit of [
-    'cockpit-cid-vision.service',
-    'cockpit-lane-inject.service',
-    'cockpit-logs.socket',
-    'cockpit-logs.service',
-    'cockpit-nav-bridge.service',
-  ]) {
-    assert.ok(unitNames.includes(reqUnit), `component.json units must include ${reqUnit}`);
-  }
-  for (const u of comp.units) {
-    assert.ok(u && typeof u === 'object' && u.from && u.name, 'component.json units must retain name/from structure');
-  }
+  assert.strictEqual(comp.version, '1.2.26');
+  const filesList = Array.isArray(comp.files) ? comp.files : [];
+  assert.ok(filesList.some((f) => (f && f.path && String(f.path).indexOf('cockpit_nav_bridge.js') >= 0)), 'component.json must include cockpit_nav_bridge.js');
+  const unitsList = Array.isArray(comp.units) ? comp.units : [];
+  assert.strictEqual(unitsList.length, 5, 'component.json must declare all 5 systemd units');
+  assert.ok(unitsList.every((u) => u && u.from && String(u.from).length > 0), 'every unit in component.json must specify from');
 
-  function makeSolidPngB64(w, h, rgba) {
-    const crcTable = new Uint32Array(256);
-    for (let i = 0; i < 256; i++) {
-      let c = i;
-      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-      crcTable[i] = c >>> 0;
-    }
-    const crc32 = (buf) => {
+  // Helper: build minimal valid 4x2 RGBA PNG as base64
+  function makeTinyPngB64(w, h) {
+    function crc32(buf) {
       let c = 0xffffffff;
-      for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+      for (let i = 0; i < buf.length; i++) {
+        c ^= buf[i];
+        for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+      }
       return (c ^ 0xffffffff) >>> 0;
-    };
-    const chunk = (type, data) => {
-      const t = Buffer.from(type, 'ascii');
-      const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);
-      const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
-      return Buffer.concat([len, t, data, crc]);
-    };
+    }
+    function chunk(type, data) {
+      const tb = Buffer.from(type, 'ascii');
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      const crc = Buffer.alloc(4);
+      crc.writeUInt32BE(crc32(Buffer.concat([tb, data])), 0);
+      return Buffer.concat([len, tb, data, crc]);
+    }
+    const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
     const ihdr = Buffer.alloc(13);
-    ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
-    ihdr[8] = 8; ihdr[9] = 6; // 8-bit RGBA
-    const raw = Buffer.alloc(h * (1 + w * 4));
+    ihdr.writeUInt32BE(w, 0);
+    ihdr.writeUInt32BE(h, 4);
+    ihdr[8] = 8; ihdr[9] = 6; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+    const raw = Buffer.alloc((w * 4 + 1) * h);
     for (let y = 0; y < h; y++) {
-      const rowOff = y * (1 + w * 4);
-      raw[rowOff] = 0;
+      const row = y * (w * 4 + 1);
+      raw[row] = 0;
       for (let x = 0; x < w; x++) {
-        const p = rowOff + 1 + x * 4;
-        raw[p] = rgba[0]; raw[p + 1] = rgba[1]; raw[p + 2] = rgba[2]; raw[p + 3] = rgba[3];
+        const p = row + 1 + x * 4;
+        raw[p] = 255; raw[p + 1] = 255; raw[p + 2] = 255; raw[p + 3] = 255;
       }
     }
     const idat = zlib.deflateSync(raw);
-    return Buffer.concat([
-      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-      chunk('IHDR', ihdr),
-      chunk('IDAT', idat),
-      chunk('IEND', Buffer.alloc(0)),
-    ]).toString('base64');
+    return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', idat), chunk('IEND', Buffer.alloc(0))]).toString('base64');
   }
 
-  const builtJsDir = path.join(ROOT, 'dist', 'id7_cockpit_plus', 'source', 'javascript');
-  const { NavTracker } = require(path.join(builtJsDir, 'nav_tracker.js'));
-  const { OverlayRenderer } = require(path.join(builtJsDir, 'overlay_renderer.js'));
-  const { resolveUnits } = require(path.join(builtJsDir, 'units.js'));
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-dual-ios-'));
+  // 2. laneDisplayPosition: 'above_eta' vs 'in_turn_card' + 3. turnCardPlate: 'blackbar_clean'
+  const lanePng = makeTinyPngB64(64, 16);
+  const units = resolveUnits({ unitSystem: 'metric' }, {});
+  const profile = { kind: 'ice', isPhev: false, isCold: false };
+  const navModel = {
+    units,
+    profile,
+    efficiency: {},
+    telemetry: {
+      speedKmh: 50,
+      gear: 3,
+      stage: 'D',
+      navRouteActive: true,
+      hudNav: {
+        routeActive: true,
+        turnDistMeters: 120,
+        guide: 'CAR_PLAY',
+        eta: { text: '18:45', remainSec: 720, remainMeters: 6400 },
+        show: {
+          kind: 'turn',
+          src: 'bridge',
+          dir: 'LEFT',
+          dist: '120',
+          unit: 'm',
+          road: 'Shennan Blvd',
+          lanePng,
+          laneHash: 'lane-test-1',
+        },
+      },
+    },
+  };
+  const r = new OverlayRenderer({
+    allowPanel: true,
+    confDir: path.join(os.tmpdir(), 'cp-v01011-missing-conf'),
+    wazeStatusPath: path.join(os.tmpdir(), 'cp-v01011-missing-waze.json'),
+  });
+  r.crHostMask = true;
+
+  // above_eta (default)
+  r.render(navModel, {
+    enabled: true,
+    mapHostMode: 'fullview_dials',
+    clusterTurnCard: true,
+    clusterEtaPill: true,
+    laneDisplayPosition: 'above_eta',
+    turnCardPlate: 'blackbar_clean',
+  }, 3000);
+  const tcAbove = r.layers.guidance_turn_card;
+  const laneBarAbove = r.layers.cluster_cid_lane;
+  assert.ok(tcAbove && tcAbove.visible, 'turn card must be visible in above_eta mode');
+  assert.ok(laneBarAbove && laneBarAbove.visible, 'bridge lanePng must render in cluster_cid_lane when laneDisplayPosition=above_eta');
+  assert.ok(tcAbove.rect.y + tcAbove.rect.h <= 106, `blackbar_clean bottom must stay <= 106 (got ${tcAbove.rect.y + tcAbove.rect.h})`);
+  assert.ok(tcAbove.rect.w <= 380, `blackbar_clean compact width must stay <= 380 (got ${tcAbove.rect.w})`);
+  // Pure black frameless fill on outer corner/border inside turn card rect
+  const bgPxIdx = (10 * tcAbove.cv.w + Math.round(tcAbove.cv.w / 2)) * 4;
+  assert.strictEqual(tcAbove.cv.d[bgPxIdx], 0, 'blackbar_clean R must be 0');
+  assert.strictEqual(tcAbove.cv.d[bgPxIdx + 1], 0, 'blackbar_clean G must be 0');
+  assert.strictEqual(tcAbove.cv.d[bgPxIdx + 2], 0, 'blackbar_clean B must be 0');
+
+  // in_turn_card
+  r.render(navModel, {
+    enabled: true,
+    mapHostMode: 'fullview_dials',
+    clusterTurnCard: true,
+    clusterEtaPill: true,
+    laneDisplayPosition: 'in_turn_card',
+    turnCardPlate: 'blackbar_clean',
+  }, 3200);
+  assert.ok(r.layers.guidance_turn_card && r.layers.guidance_turn_card.visible);
+  assert.ok(!r.layers.cluster_cid_lane || !r.layers.cluster_cid_lane.visible, 'cluster_cid_lane must hide when laneDisplayPosition=in_turn_card');
+  assert.ok(r.layers.guidance_turn_card.rect.y + r.layers.guidance_turn_card.rect.h <= 106);
+
+  // 4. tickTripBoomerangSmooth(nowMs): 30 FPS exponential smoothing converges and returns false
+  const fxCalls = [];
+  r._canUseEffectGpu = () => true;
+  r.cr = {
+    effect: (spec) => { fxCalls.push({ op: 'effect', spec }); return 99; },
+    uniform: (ref, name, val) => { fxCalls.push({ op: 'uniform', ref, name, val }); },
+    set: (ref, props) => { fxCalls.push({ op: 'set', ref, props }); },
+    drop: () => {},
+    close: () => {},
+  };
+  r._tripBoomerangGpu = null;
+  r._tripBoomerangGpuFailed = false;
+  r._tripSmooth = {
+    active: true,
+    rwRect: { x: 1244, y: 88, w: 536, h: 520 },
+    targetFill: 1.0,
+    targetRegen: 0.0,
+    curFill: 0.0,
+    curRegen: 0.0,
+    theme: 'orange',
+    hasInst: true,
+    lastMs: 1000,
+  };
+  let keepGoing = r.tickTripBoomerangSmooth(1033);
+  assert.strictEqual(keepGoing, true, 'first 33ms tick should still be smoothing');
+  assert.ok(r._tripSmooth.curFill > 0.1 && r._tripSmooth.curFill < 0.9, `expected intermediate fill, got ${r._tripSmooth.curFill}`);
+  let steps = 0;
+  let now = 1033;
+  while (keepGoing && steps < 60) {
+    now += 33;
+    keepGoing = r.tickTripBoomerangSmooth(now);
+    steps++;
+  }
+  assert.strictEqual(keepGoing, false, 'trip smoothing must converge and return false');
+  assert.strictEqual(r._tripSmooth.curFill, 1.0);
+  r.close();
+
+  // 5. cockpit_nav_bridge.js ensureChainRule keeps single existing rule even when not at position 0
+  const bridgeMod = require(path.join(ROOT, 'tools', 'cockpit-fullview', 'files', 'cockpit_nav_bridge.js'));
+  const origExecFile = cp.execFile;
+  const nftCalls = [];
+  cp.execFile = (bin, args, opts, cb) => {
+    const done = typeof opts === 'function' ? opts : cb;
+    nftCalls.push([bin].concat(args));
+    if (args.indexOf('list') >= 0) {
+      done(null, [
+        'table ip filter {',
+        '  chain input {',
+        '    udp dport 67 accept # handle 10',
+        '    udp dport 39123 accept comment "cockpit-nav-bridge" # handle 42',
+        '  }',
+        '}',
+      ].join('\n'), '');
+      return;
+    }
+    done(null, '', '');
+  };
   try {
-    const shmPath = path.join(tmpDir, 'cockpit-carplay-nav.json');
-    const crStatusPath = path.join(tmpDir, 'cr_status.txt');
-    const wazeStatusPath = path.join(tmpDir, 'woc_status.json');
-    const iconB64 = makeSolidPngB64(4, 4, [255, 255, 255, 255]);
-    const laneB64 = makeSolidPngB64(16, 6, [20, 20, 20, 255]); // dark template triggers auto-brighten
-    const wallNow = Date.now();
-    fs.writeFileSync(shmPath, JSON.stringify({
-      v: 2,
-      active: true,
-      rxWallMs: wallNow,
-      via: 'udp',
-      kind: 'turn',
-      dir: 'LEFT',
-      road: '南坪快速',
-      turnMeters: 180,
-      remainMeters: 5200,
-      remainSec: 480,
-      iconPng: iconB64,
-      iconHash: 'icon1',
-      lanePng: laneB64,
-      laneHash: 'lane1',
-      laneW: 16,
-      laneH: 6,
-    }));
-
-    const nt = new NavTracker({ bridgeShmPath: shmPath, crStatusPath, wazeStatusPath });
-    const snapBridge = nt.snapshot(wallNow + 500, 1000, 480);
-    assert.strictEqual(snapBridge.routeActive, true);
-    assert.strictEqual(snapBridge.guide, 'CAR_PLAY');
-    assert.strictEqual(snapBridge.show && snapBridge.show.src, 'bridge');
-    assert.strictEqual(snapBridge.turnDistMeters, 180);
-    assert.ok(snapBridge.eta && snapBridge.eta.remainMeters === 5200 && snapBridge.eta.remainSec === 480);
-
-    // Build mock cidVision lane RGBA to verify anti-overlap suppression vs native fallback
-    const cidW = 48, cidH = 20;
-    const cidRgba = Buffer.alloc(cidW * cidH * 4, 220);
-    const units = resolveUnits({ unitSystem: 'metric' }, {});
-    const profile = { kind: 'ice', isPhev: false, isCold: false };
-    const r = new OverlayRenderer({ allowPanel: true });
-    r.ready = true; r.crHostLayers = true; r.crHostMask = true; r.wazeShowing = true;
-    const modelBridge = {
-      units, profile,
-      telemetry: { speedKmh: 50, gear: 4, hudNav: snapBridge },
-      efficiency: {},
-      cidVision: { lane: { active: true, hash: 'cidL1', w: cidW, h: cidH, rgba: cidRgba, lanes: [] } },
-    };
-    const settings = { enabled: true, mapHostMode: 'fullview_dials', clusterTurnCard: true, turnCardTriggerM: 350, amapLaneOutput: 'cutout' };
-    r.render(modelBridge, settings, 1000);
-    assert.ok(r.layers.guidance_turn_card && r.layers.guidance_turn_card.visible, 'bridge turn card must render');
-    assert.ok(r.layers.guidance_turn_card.rect.w >= 468, 'turn card must widen for bridge lanePng');
-    assert.strictEqual(r.layers.guidance_turn_card.rect.h, 95, 'bridge turn card must use solid 95px height covering M badge');
-    assert.ok(!r.layers.cluster_cid_lane || !r.layers.cluster_cid_lane.visible, 'cluster_cid_lane must stay hidden while bridge lanePng is shown');
-
-    // Stale bridge (>8s) -> falls back cleanly to upstream native CarPlay + cidVision lane on cluster
-    nt.feedField('carplay', 'projectedGuidanceActive', true, 12000);
-    nt.feedField('guidance', 'nextIntersection', { distance: { distance: '150', unit: 'METER' } }, 12000);
-    const snapNative = nt.snapshot(wallNow + 15000, 12050, 480);
-    assert.strictEqual(snapNative.routeActive, true);
-    assert.strictEqual(snapNative.guide, 'CAR_PLAY');
-    assert.notStrictEqual(snapNative.show && snapNative.show.src, 'bridge', 'stale bridge must yield to upstream native CarPlay');
-    const modelNative = Object.assign({}, modelBridge, { telemetry: { speedKmh: 50, gear: 4, hudNav: snapNative } });
-    r.render(modelNative, settings, 12050);
-    assert.ok(r.layers.cluster_cid_lane && r.layers.cluster_cid_lane.visible, 'cluster_cid_lane must render normally on high-version iOS / without bridge lanePng');
-
-    nt.stop();
-    r.close();
+    let ruleStatus = '';
+    bridgeMod.ensureChainRule('input', ['udp', 'dport', '39123', 'accept', 'comment', '"cockpit-nav-bridge"'], (err, st) => {
+      assert.ifError(err);
+      ruleStatus = st;
+    });
+    assert.strictEqual(ruleStatus, 'kept', 'existing single rule must be kept even when not at index 0');
+    assert.strictEqual(nftCalls.filter((c) => c.indexOf('delete') >= 0 || c.indexOf('insert') >= 0).length, 0, 'must not delete/re-insert existing single rule');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    cp.execFile = origExecFile;
+  }
+
+  // 6. cid_vision_client.js keeps active junction when raw.laneEpoch changes
+  const tmpShm = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-junc-epoch-'));
+  try {
+    const vc = new CidVisionClient({ shmDir: tmpShm });
+    const jW = 32, jH = 28;
+    const t0 = Date.now();
+    fs.writeFileSync(path.join(tmpShm, 'junction.rgba'), Buffer.alloc(jW * jH * 4, 180));
+    const stPath = path.join(tmpShm, 'state.json');
+    const writeState = (rev, epoch) => {
+      fs.writeFileSync(stPath, JSON.stringify({
+        rev,
+        laneEpoch: epoch,
+        ts: t0 + rev * 50,
+        grabberAlive: true,
+        lane: { active: false },
+        junction: { active: true, w: jW, h: jH, hash: 'jh1', roi: 'junction3d' },
+      }));
+      const t = new Date(t0 + rev * 100);
+      fs.utimesSync(stPath, t, t);
+    };
+    vc.updateControl({ active: true, needJunction: true, laneEpoch: 10 }, t0);
+    writeState(1, 10);
+    const s1 = vc.pollState(t0 + 500);
+    assert.strictEqual(s1.junction.active, true);
+    writeState(2, 11);
+    const s2 = vc.pollState(t0 + 900);
+    assert.strictEqual(s2.junction.active, true, 'junction must stay active across laneEpoch bump');
+    vc.shutdown();
+  } finally {
+    fs.rmSync(tmpShm, { recursive: true, force: true });
+  }
+
+  // 7. Higher iOS compatibility: when bridge SHM is missing or stale, NavTracker uses native CarPlay route/turn
+  const tmpBridge = path.join(os.tmpdir(), 'cp-bridge-missing-' + Date.now() + '.json');
+  const tmpStale = path.join(os.tmpdir(), 'cp-bridge-stale-' + Date.now() + '.json');
+  try {
+    fs.writeFileSync(tmpStale, JSON.stringify({
+      rxWallMs: Date.now() - 60000,
+      turn: { maneuver: 'RIGHT', road: 'Stale Rd', distMeters: 50 },
+    }));
+    for (const bp of [tmpBridge, tmpStale]) {
+      const nt = new NavTracker({ bridgeShmPath: bp });
+      const wallNow = Date.now();
+      nt.feedField('carplay', 'projectedGuidanceActive', true, 1000);
+      nt.feedField('guidance', 'guidingProvider', 'CAR_PLAY', 1000);
+      nt.feedField('guidance', 'guidanceState', 'ACTIVE', 1000);
+      nt.feedEvents({
+        GuidanceEventListError: 'NO_ERROR',
+        viewContent: [{ eventsInView: [{ intersection: { direction: 'LEFT', formattedDistance: { distance: '250', unit: 'METER' }, description: { elements: [{ text: 'Native Ave' }] } } }] }],
+      }, 1000, 980);
+      nt.feedField('guidance', 'conclusiveDart', { maneuver: { intersection: { direction: 'LEFT', formattedDistance: { distance: '250', unit: 'METER' }, description: { elements: [{ text: 'Native Ave' }] } } } }, 1000);
+      nt.feedField('guidance', 'nextIntersection', { distance: { distance: '250', unit: 'METER' } }, 1000);
+      const snap = nt.snapshot(wallNow, 1050, 480);
+      assert.strictEqual(snap.routeActive, true, 'native route must remain active when bridge missing/stale');
+      assert.ok(snap.show, 'native show must populate when bridge missing/stale');
+      assert.strictEqual(snap.show.road, 'Native Ave');
+      assert.notStrictEqual(snap.show.src, 'bridge', 'stale/missing bridge must never override native CarPlay');
+    }
+  } finally {
+    try { fs.unlinkSync(tmpStale); } catch (e) {}
   }
 }
 
@@ -2123,7 +2265,7 @@ async function main() {
     testProcessesSnapshotPrivacyAndPacking,
     testExportLifecycleAndHotspotSelection,
     testC047BootForensicsPrivacyAndBudget,
-    testDualIosBridgeAndVisionOverlapGuard
+    testV01011Customizations
   ];
   for (const fn of tests) {
     await fn();

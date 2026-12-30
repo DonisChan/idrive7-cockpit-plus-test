@@ -492,9 +492,9 @@ function inBox(x, y, box) {
                 }
             });
 
-            // Also verify right_widget stays inside KOMBI4's right-wing pocket, clear of HOOD, CENTER_MAP, telltales & gauges
-            const rwL = r.layers.right_widget;
-            assert(rwL && rwL.visible, scenarios[si].name + ' expected right_widget visible');
+            // Also verify active right-widget layer stays inside KOMBI4's right-wing pocket, clear of HOOD, CENTER_MAP, telltales & gauges
+            const rwL = r.activeRightWidgetLayer();
+            assert(rwL && rwL.visible, scenarios[si].name + ' expected active right-widget layer visible');
             const rwKeepouts = keepoutBoxes.filter((kb) => kb[0] !== 'MEDIA_WIDGET' && kb[0] !== 'BLACK_BOX');
             let rwPainted = 0;
             for (let py = 0; py < rwL.rect.h; py++) {
@@ -817,6 +817,11 @@ function inBox(x, y, box) {
         assert(rDefault.layerCount() <= 16);
         assert(rDefault.pixelBytesTotal() < 3.5 * 1024 * 1024);
 
+        // On macOS, default 8KB Unix socket sendspace can trigger transient backpressure coalescing rw_trip on the first render burst
+        if (rDefault._rwBlockedPending) {
+            rDefault.render(modelA, fullCfg, 5060);
+            await wait(60);
+        }
         const firstFrames = recorded.frames.length;
         rDefault.render(modelA, fullCfg, 5250);
         await wait(40);
@@ -836,7 +841,7 @@ function inBox(x, y, box) {
         assert.strictEqual(rDefault.layers.below_speed.visible, true);
         assert.strictEqual(rDefault.layers.corner_left.visible, true);
         assert.strictEqual(rDefault.layers.corner_right.visible, true);
-        assert.strictEqual(rDefault.layers.right_widget.visible, true);
+        assert.strictEqual(Boolean(rDefault.activeRightWidgetLayer() && rDefault.activeRightWidgetLayer().visible), true);
         assert(!rDefault.layers.map_speed || !rDefault.layers.map_speed.visible);
         assert(!rDefault.layers.map_left || !rDefault.layers.map_left.visible);
         assert(!rDefault.layers.map_right || !rDefault.layers.map_right.visible);
@@ -1025,9 +1030,9 @@ function inBox(x, y, box) {
             hu.ui.comp('TAB_HUD').emit('action', {});
             await wait(20);
             assert(hu.stack.includes('HUD'), 'TAB_HUD must open HUD page');
-            hu.ui.comp('SET_HUDNAVMODE').emit('action', { row: 1 }); // 'oem_nav_vision'
+            hu.ui.comp('SET_HUDNAVMODE').emit('action', { row: 1 }); // 'map_projection'
             await wait(15);
-            assert.strictEqual(hu.settings.get('hudNavMode'), 'oem_nav_vision');
+            assert.strictEqual(hu.settings.get('hudNavMode'), 'map_projection');
             hu.ui.comp('SET_HUDNAVMODE').emit('action', { row: 2 }); // 'yield_route'
             await wait(15);
             assert.strictEqual(hu.settings.get('hudNavMode'), 'yield_route');
@@ -1705,7 +1710,7 @@ function inBox(x, y, box) {
         };
         r.render(model, { enabled: true, rightWidgetMode: 'cycle', hudLine1: 'efficiency_gear', hudLine2: 'power', hudLine3: 'brake' }, 12000);
         assert.strictEqual(r.lastSummary.rightWidgetPage, 'media');
-        assert.strictEqual(r.layers.right_widget.visible, true);
+        assert.strictEqual(r.layers.rw_media.visible, true);
 
         // Verify non-shifting HUD Line 1 Efficiency + Gear alignment (uniform Row-2 band y=38..62):
         //   - Changing efficiency value ("3.8" -> "12.0" -> "--") keeps Gear "D5" pixel slice (x=110..146) identical!
@@ -1740,18 +1745,18 @@ function inBox(x, y, box) {
         model.telemetry.media = mSnap;
         r.render(model, { enabled: true, rightWidgetMode: 'cycle' }, 12500);
         assert.strictEqual(r.lastSummary.rightWidgetPage, 'trip');
-        assert.strictEqual(r.layers.right_widget.visible, true);
+        assert.strictEqual(r.layers.rw_trip.visible, true);
 
         // Cycle 2: Left-stalk momentary BC button pulse (operationColumnStalks 0 -> 64 -> 0, bit 0x40) -> flips 'trip' -> 'off' (when widgetTpms not enabled)
-        mt.feedStalk({ operationColumnStalks: 0 }, 13000); // baseline rest
-        mt.feedStalk({ operationColumnStalks: 64 }, 13100); // press BC (0x40)
-        assert.strictEqual(mt.feedStalk({ operationColumnStalks: 0 }, 13220), true); // release
-        mSnap = mt.snapshot(13220, false);
+        mt.feedStalk({ operationColumnStalks: 0 }, 13500); // baseline rest
+        mt.feedStalk({ operationColumnStalks: 64 }, 13700); // press BC (0x40)
+        assert.strictEqual(mt.feedStalk({ operationColumnStalks: 0 }, 13820), true); // release (>1200ms after kombi_sel)
+        mSnap = mt.snapshot(13820, false);
         assert.strictEqual(mSnap.page, 'tpms');
         model.telemetry.media = mSnap;
         r.render(model, { enabled: true, rightWidgetMode: 'cycle' }, 13220);
         assert.strictEqual(r.lastSummary.rightWidgetPage, 'off');
-        assert.strictEqual(r.layers.right_widget.visible, false);
+        assert.strictEqual(r.activeRightWidgetLayer(), null);
 
         // Cycle 3: Quick double-tap of left-stalk HBA button must NOT cycle right_widget; genuine BC click cycles back to 'media'
         mt.feedStalk({ operationColumnStalks: 0, statusPushButtonMainBeamAssistant: 'TASTER_GEDRUECKT' }, 14000);
@@ -1770,10 +1775,10 @@ function inBox(x, y, box) {
         // Fallback rendering when audio source has no cover art or is inactive
         model.telemetry.media = { active: true, title: 'FM 88.5 KQED', artist: 'Live Radio', cover: null, playing: true, page: 'media', bcStep: 0 };
         r.render(model, { enabled: true, rightWidgetMode: 'media' }, 15200);
-        assert.strictEqual(r.layers.right_widget.visible, true, 'right_widget visible for no-cover active media');
+        assert.strictEqual(r.layers.rw_media.visible, true, 'rw_media visible for no-cover active media');
         model.telemetry.media = { active: false, page: 'media', bcStep: 0 };
         r.render(model, { enabled: true, rightWidgetMode: 'media' }, 15300);
-        assert.strictEqual(r.layers.right_widget.visible, true, 'right_widget visible for inactive media standby');
+        assert.strictEqual(r.layers.rw_media.visible, true, 'rw_media visible for inactive media standby');
         // Cycle 4: When media is paused/inactive (active: false), resolveRightWidgetPage must exclude 'media'
         // from the cycle (trip -> off -> trip) with ZERO duplicate consecutive pages!
         const { resolveRightWidgetPage } = require(path.join(APP_DIR, 'media_tracker'));
@@ -1797,8 +1802,8 @@ function inBox(x, y, box) {
         mtCh.feedKombiSelection({ statusActivationInstrumentPackContent: 1, statusActivationInstrumentPackBC: 1 }, 900);
         assert.strictEqual(mtCh.feedKombiSelection({ statusActivationInstrumentPackContent: 2, statusActivationInstrumentPackBC: 2 }, 1220), false,
             'kombi_sel within 420ms of stalk_bc must dedup instead of double-cycling');
-        // Genuine next press after 600ms advances cleanly:
-        assert.strictEqual(mtCh.feedKombiSelection({ statusActivationInstrumentPackContent: 3, statusActivationInstrumentPackBC: 3 }, 1820), true);
+        // Genuine next press after >=1200ms cross-source window advances cleanly:
+        assert.strictEqual(mtCh.feedKombiSelection({ statusActivationInstrumentPackContent: 3, statusActivationInstrumentPackBC: 3 }, 2400), true);
         assert.strictEqual(bcCbCount, 2);
         mtCh.stop();
 
@@ -1861,18 +1866,19 @@ function inBox(x, y, box) {
             },
         };
         r.render(model, { enabled: true, widgetMedia: true, widgetTrip: true }, 4100);
-        assert.strictEqual(r.layers.right_widget.rect.x, 1244, 'right_widget shifted to x=1244 (cover top-left at world 1376,164)');
+        assert.strictEqual(r.layers.rw_backdrop.rect.x, 1244, 'rw_backdrop anchored at x=1244');
+        assert.strictEqual(r.layers.rw_media.rect.x, 1252, 'rw_media anchored at x=1244+8=1252 (cover top-left at world 1376,186)');
         let titleGlyphPixels = 0;
         let artistGlyphPixels = 0;
-        const rwCv = r.layers.right_widget.cv;
-        for (let y = 290; y <= 330; y++) {
-            for (let x = 90; x <= 340; x++) {
+        const rwCv = r.layers.rw_media.cv;
+        for (let y = 290 - 56; y <= 330 - 56; y++) {
+            for (let x = 90 - 8; x <= 340 - 8; x++) {
                 const o = (y * rwCv.w + x) * 4;
                 if (rwCv.d[o] > 210 && rwCv.d[o + 1] > 210 && rwCv.d[o + 2] > 210 && rwCv.d[o + 3] > 200) titleGlyphPixels++;
             }
         }
-        for (let y = 338; y <= 374; y++) {
-            for (let x = 90; x <= 340; x++) {
+        for (let y = 338 - 56; y <= 374 - 56; y++) {
+            for (let x = 90 - 8; x <= 340 - 8; x++) {
                 const o = (y * rwCv.w + x) * 4;
                 if (rwCv.d[o] > 165 && rwCv.d[o + 1] > 170 && rwCv.d[o + 3] > 200) artistGlyphPixels++;
             }
@@ -1883,7 +1889,7 @@ function inBox(x, y, box) {
         // C. Checkbox cycling + Charge detection + Charging widget lock + Charging speed hero meter
         r.render(model, { enabled: true, widgetMedia: false, widgetTrip: false }, 4200);
         assert.strictEqual(r.lastSummary.rightWidgetPage, 'off', 'both checkboxes unchecked -> right_widget off when not charging');
-        assert.strictEqual(r.layers.right_widget.visible, false);
+        assert.strictEqual(r.activeRightWidgetLayer(), null);
 
         const chgRaw = {
             wirePlugged: true, lscStatus: 'active',
@@ -1901,7 +1907,7 @@ function inBox(x, y, box) {
         r.render(model, { enabled: true, widgetMedia: false, widgetTrip: false }, 5100);
         assert.strictEqual(r.lastSummary.isCharging, true);
         assert.strictEqual(r.lastSummary.rightWidgetPage, 'charging', 'charging widget must auto-activate and cannot be turned off while charging');
-        assert.strictEqual(r.layers.right_widget.visible, true);
+        assert.strictEqual(r.layers.rw_aux.visible, true);
         assert.strictEqual(r.lastSummary.hero.value, '+3.5', 'below_speed must replace -- mi/kWh with charging speed +kW');
         assert.strictEqual(r.lastSummary.hero.bolt, true, 'charging speed hero must display lightning bolt');
         assert.strictEqual(r.lastSummary.hero.unit, 'kW');
@@ -1938,8 +1944,8 @@ function inBox(x, y, box) {
         mtCh.feedKombiSelection({ statusActivationInstrumentPackContent: 1, statusActivationInstrumentPackBC: 1 }, 900);
         assert.strictEqual(mtCh.feedKombiSelection({ statusActivationInstrumentPackContent: 2, statusActivationInstrumentPackBC: 2 }, 1220), false,
             'kombi_sel within 420ms of stalk_bc must dedup instead of double-cycling');
-        // Genuine next press after 600ms advances cleanly:
-        assert.strictEqual(mtCh.feedKombiSelection({ statusActivationInstrumentPackContent: 3, statusActivationInstrumentPackBC: 3 }, 1820), true);
+        // Genuine next press after >=1200ms cross-source window advances cleanly:
+        assert.strictEqual(mtCh.feedKombiSelection({ statusActivationInstrumentPackContent: 3, statusActivationInstrumentPackBC: 3 }, 2400), true);
         assert.strictEqual(bcCbCount, 2);
         mtCh.stop();
 
@@ -2313,7 +2319,7 @@ function inBox(x, y, box) {
             },
         };
         r.render(chgModel, { enabled: true }, 20100);
-        const rwCv = r.layers.right_widget.cv;
+        const rwCv = r.layers.rw_aux.cv;
         let heroClockPixels = 0;
         let lowerGridPixels = 0;
         let belowSafeZonePixels = 0;
@@ -2664,11 +2670,11 @@ function inBox(x, y, box) {
         // Step 2 in ['media', 'trip', 'tpms', 'off'] -> normal 4-wheel 'tpms' view!
         r.render(m, settingsObj, 3000);
         assert.strictEqual(r.lastSummary.rightWidgetPage, 'tpms');
-        // Upgraded Vehicle Health + 4-wheel TPMS widget keeps ry >= 455 (world y >= 543) clear of stock range labels (world y >= 550)!
+        // Upgraded Vehicle Health + 4-wheel TPMS widget keeps ry >= 455 (world y >= 543 -> local y >= 399 on rw_tpms) clear of stock range labels!
         let belowSafe = 0;
-        for (let y = 455; y < r.layers.right_widget.cv.h; y++) {
-            for (let x = 0; x < r.layers.right_widget.cv.w; x++) {
-                if (r.layers.right_widget.cv.d[(y * r.layers.right_widget.cv.w + x) * 4 + 3] > 0) belowSafe++;
+        for (let y = 455 - 56; y < r.layers.rw_tpms.cv.h; y++) {
+            for (let x = 0; x < r.layers.rw_tpms.cv.w; x++) {
+                if (r.layers.rw_tpms.cv.d[(y * r.layers.rw_tpms.cv.w + x) * 4 + 3] > 0) belowSafe++;
             }
         }
         assert.strictEqual(belowSafe, 0, 'Vehicle Health TPMS widget must keep ry >= 455 (world y >= 543) clear of stock labels');
@@ -2795,18 +2801,18 @@ function inBox(x, y, box) {
         assert.strictEqual(r.lastSummary.subText, '2143 RPM  +5.1 PSI', 'Warm gas mode must show raw Live RPM + Turbo Boost PSI');
         assert.strictEqual(r.lastSummary.subCol, '#f2f5fa', 'Warm gas mode Line 2 must stay white');
 
-        // Check '/' forward-slash right end of cyan progress fill bar at barY=424 (top row y=424 vs bottom row y=435)
-        const rw = r.layers.right_widget.cv;
+        // Check '/' forward-slash right end of cyan progress fill bar at barY=424-56=368 (top row y=368 vs bottom row y=379)
+        const rw = r.layers.rw_media.cv;
         const maxCyanX = (py) => {
             let mx = -1;
-            for (let x = 52; x < 395; x++) {
+            for (let x = 44; x < 387; x++) {
                 const o = (py * rw.w + x) * 4;
                 if (rw.d[o + 1] > 190 && rw.d[o + 2] > 235 && rw.d[o + 3] === 255) mx = x;
             }
             return mx;
         };
-        const topBarRight = maxCyanX(424);
-        const botBarRight = maxCyanX(435);
+        const topBarRight = maxCyanX(424 - 56);
+        const botBarRight = maxCyanX(435 - 56);
         assert(topBarRight > botBarRight + 8,
             'Media progress bar must slant "/" (top-right > bottom-right), got top=' + topBarRight + ' vs bot=' + botBarRight);
     });
@@ -3345,7 +3351,7 @@ function inBox(x, y, box) {
         r.render(model, settings, 2050);
         assert.strictEqual(r.layers.guidance_turn_card.visible, true, 'turn card must trigger at 220m <= 350m');
         const tc = r.layers.guidance_turn_card;
-        const rw = r.layers.right_widget;
+        const rw = r.activeRightWidgetLayer();
         assert.strictEqual(tc.rect.x, 760);
         assert.strictEqual(tc.rect.y, 12);
         assert.strictEqual(tc.rect.w, 400);
@@ -3399,9 +3405,11 @@ function inBox(x, y, box) {
         }));
         model.telemetry.hudNav = nt.snapshot(wallNow + 6000, 7050, 480);
         r.render(model, Object.assign({}, settings, { gearDisplay: 'next_to_d' }), 8200);
-        assert.strictEqual(r.layers.right_widget.rect.x, RIGHT_WIDGET_BASE.x, 'right_widget MUST stay locked against layout overrides');
-        assert.strictEqual(r.layers.right_widget.rect.y, RIGHT_WIDGET_BASE.y);
-        assert.strictEqual(r.layers.right_widget.rect.w, RIGHT_WIDGET_BASE.w);
+        const rwLock = r.activeRightWidgetLayer();
+        assert(rwLock, 'active right-widget layer must exist');
+        assert.strictEqual(rwLock.rect.x, RIGHT_WIDGET_BASE.x + 8, 'right_widget MUST stay locked against layout overrides');
+        assert.strictEqual(rwLock.rect.y, RIGHT_WIDGET_BASE.y + 56);
+        assert.strictEqual(rwLock.rect.w, 432);
         assert.strictEqual(r.layers.guidance_turn_card.rect.x, 730);
         assert.strictEqual(r.layers.guidance_turn_card.rect.y, 140);
         assert.strictEqual(r.layers.eta_pill.rect.x, 745);
@@ -3587,10 +3595,10 @@ function inBox(x, y, box) {
         const hostOps1 = env1.ops.filter((o) => o.op === 'host');
         assert(hostOps1.length >= 1, 'fullview_dials must host map on panel');
         const lastHost1 = hostOps1[hostOps1.length - 1];
-        assert.deepStrictEqual({ into: lastHost1.into, x: lastHost1.x, y: lastHost1.y, w: lastHost1.w, h: lastHost1.h, mask_mode: lastHost1.mask_mode, mask_feather: lastHost1.mask_feather }, {
-            into: 'panel', x: 144, y: 76, w: 1632, h: 540, mask_mode: 1, mask_feather: 52,
+        assert.deepStrictEqual({ into: lastHost1.into, x: lastHost1.x, y: lastHost1.y, w: lastHost1.w, h: lastHost1.h, mask_mode: lastHost1.mask_mode, mask_feather: lastHost1.mask_feather, mask_alpha: lastHost1.mask_alpha }, {
+            into: 'panel', x: 144, y: 76, w: 1632, h: 540, mask_mode: 1, mask_feather: 52, mask_alpha: 50,
         });
-        assert.strictEqual(env1.ops.some((o) => o.op === 'layer' && o.kind === 'effect'), false, 'must NEVER create separate effect mask layer');
+        assert.strictEqual(env1.ops.some((o) => o.op === 'layer' && o.kind === 'effect' && o.w >= 1000), false, 'must NEVER create separate effect mask layer');
         assert.strictEqual(r1.lastSummary.bezelMaskMode, 'dials');
         assert.strictEqual(r1.lastSummary.showClusterSpeed, true, 'speed overlay auto-enables in calibrated fullview_dials mode');
 
@@ -3710,7 +3718,7 @@ function inBox(x, y, box) {
         r2.render(model, { enabled: true, mapHostMode: 'fullview_dials' }, 3000);
         await wait(50);
         assert.strictEqual(r2.lastSummary.hostModeActive, 'native', 'missing host_mask must safely fall back from fullview_dials to native');
-        assert.strictEqual(env2.ops.some((o) => o.op === 'layer' && o.kind === 'effect'), false);
+        assert.strictEqual(env2.ops.some((o) => o.op === 'layer' && o.kind === 'effect' && o.w >= 1000), false);
         assert.strictEqual(env2.ops.some((o) => o.op === 'host'), false, 'fallback must not host over dials');
         assert(env2.ops.some((o) => o.op === 'unhost' && o.target === 'map'));
         r2.close();
@@ -3837,13 +3845,13 @@ function inBox(x, y, box) {
         const { resolveRightWidgetPage } = require(path.join(APP_DIR, 'media_tracker'));
         assert.strictEqual(resolveRightWidgetPage({ rightWidget: true, widgetMedia: true, widgetTrip: true, widgetTpms: true }, sHold, false, 0), 'media', 'Must not flash TPMS on transient media packet drop');
 
-        // 4. BC cross-channel dedup within 650ms advances page only ONCE, while >= 650ms advances cleanly!
+        // 4. BC cross-channel dedup within 1200ms advances page only ONCE, while >= 1200ms advances cleanly!
         assert.strictEqual(mt.pageIndex, 0);
         assert.strictEqual(mt.triggerBcClick('stalk_isc', 20000), true);
         assert.strictEqual(mt.pageIndex, 1);
-        assert.strictEqual(mt.triggerBcClick('kombi_sel', 20400), false, 'Cross-channel BC duplicate within 650ms must be ignored');
+        assert.strictEqual(mt.triggerBcClick('kombi_sel', 20800), false, 'Cross-channel BC duplicate within 1200ms must be ignored');
         assert.strictEqual(mt.pageIndex, 1);
-        assert.strictEqual(mt.triggerBcClick('kombi_sel', 20700), true, 'BC press after >= 650ms gap must advance page');
+        assert.strictEqual(mt.triggerBcClick('kombi_sel', 21300), true, 'BC press after >= 1200ms gap must advance page');
         assert.strictEqual(mt.pageIndex, 2);
 
         // 5. BC false-trigger immunity while driving:
@@ -3915,11 +3923,11 @@ function inBox(x, y, box) {
             return { r: cv.d[off], g: cv.d[off + 1], b: cv.d[off + 2], a: cv.d[off + 3] };
         };
         rBg.render(makeMediaModel('Song 1', 'Artist 1', cov1, 1), bgCfg, 1000);
-        const px1 = samplePx(rBg.layers.right_widget.cv, 350, 260);
+        const px1 = samplePx(rBg.layers.rw_backdrop.cv, 88, 65);
         assert(px1.a > 0 && px1.b > px1.r + 20, 'Curved wing backdrop for Song 1 must reflect blue album art, got ' + JSON.stringify(px1));
 
         rBg.render(makeMediaModel('Song 2', 'Artist 2', cov2, 2), bgCfg, 2000);
-        const px2 = samplePx(rBg.layers.right_widget.cv, 350, 260);
+        const px2 = samplePx(rBg.layers.rw_backdrop.cv, 88, 65);
         assert(px2.a > 0 && px2.r > px2.b + 20, 'Curved wing backdrop for Song 2 must update to red/orange art, got ' + JSON.stringify(px2));
         const cachedRef2 = rBg._backdropCache && rBg._backdropCache.buf;
         assert(cachedRef2, 'Backdrop cache must be populated');
@@ -3930,8 +3938,7 @@ function inBox(x, y, box) {
 
         // 6. mediaBackdrop: false turns off curved ambient album backdrop while keeping cover/text visible
         rBg.render(makeMediaModel('Song 2', 'Artist 2', cov2, 2), Object.assign({}, bgCfg, { mediaBackdrop: false }), 2300);
-        const pxOff = samplePx(rBg.layers.right_widget.cv, 350, 260);
-        assert.strictEqual(pxOff.a, 0, 'mediaBackdrop=false must keep curved wing background transparent, got ' + JSON.stringify(pxOff));
+        assert.strictEqual(rBg.layers.rw_backdrop.visible, false, 'mediaBackdrop=false must hide rw_backdrop');
 
         // 7. MediaTracker.onMediaChange + OverlayRenderer.renderMediaFast() pushes lyric updates immediately
         let mediaChangeCount = 0;
@@ -4031,7 +4038,7 @@ function inBox(x, y, box) {
         const rGpu = new OverlayRenderer({ ClusterRender: GpuTextCR, allowPanel: true });
         rGpu.connect();
         rGpu.cr.emit('hosting', 'map', { state: 'live' });
-        const cfgGpu = { enabled: true, mapHostMode: 'fullview_dials', speedDisplayOffset: 'oem', speedFontStyle: 'sport' };
+        const cfgGpu = { enabled: true, mapHostMode: 'fullview_dials', speedDisplayOffset: 'oem', speedFontStyle: 'sport', cornerRightDisplay: 'off' };
         rGpu.render(model, cfgGpu, 2000);
         assert.strictEqual(rGpu.lastSummary.speedGpuText, true, 'Must use GPU text layer when cluster-render announces texts:1');
         assert.strictEqual(gpuOps.fonts.length, 2, 'Must upload 2 R8 digit glyph atlases (main + dilated bold shadow)');
@@ -4373,12 +4380,12 @@ function inBox(x, y, box) {
         bc.connect();
         const page = mode => bc.render(modelBase, { enabled: true, mapHostMode: 'center_panel', rightWidgetMode: mode }, 2100);
         page('tpms');
-        const widget = bc.layers.right_widget;
+        const tpmsL = bc.layers.rw_tpms;
         page('off');
-        assert(widget && !widget.visible);
+        assert(tpmsL && !tpmsL.visible);
         const order = [];
-        bc.cr.pixels = ref => { if (ref === widget.ref) order.push('pixels'); };
-        bc.cr.set = (ref, options) => { if (ref === widget.ref && options.visible) order.push('show'); };
+        bc.cr.pixels = ref => { if (bc.layers.rw_media && ref === bc.layers.rw_media.ref) order.push('pixels'); };
+        bc.cr.set = (ref, options) => { if (bc.layers.rw_media && ref === bc.layers.rw_media.ref && options.visible) order.push('show'); };
         page('media');
         assert.deepStrictEqual(order, ['pixels', 'show']);
 
@@ -5130,13 +5137,13 @@ function inBox(x, y, box) {
         const rDamp = new OverlayRenderer({ allowPanel: true, wazeStatusPath: path.join(tmpEffD, 'w.json'), nativeZoomPath: path.join(tmpEffD, 'z') });
         const iceProf = { vehicleType: 'ice', isEv: false };
         const d0 = rDamp._smoothTripEfficiency({ fuelLPer100km: 8.0, isDfco: false }, iceProf, 1000);
-        const d1 = rDamp._smoothTripEfficiency({ fuelLPer100km: 14.0, isDfco: false }, iceProf, 1250); // +250ms: bar moves smoothly (10.28), number holds (8.0)
-        const d2 = rDamp._smoothTripEfficiency({ fuelLPer100km: 14.0, isDfco: false }, iceProf, 1650); // +650ms >= 600ms: number updates to smoothed bar
-        const dStop = rDamp._smoothTripEfficiency({ fuelLPer100km: null, isDfco: false }, iceProf, 1800); // stopped -> both immediate
+        const d1 = rDamp._smoothTripEfficiency({ fuelLPer100km: 14.0, isDfco: false }, iceProf, 1100); // +100ms: bar moves smoothly (10.28), number holds (8.0)
+        const d2 = rDamp._smoothTripEfficiency({ fuelLPer100km: 14.0, isDfco: false }, iceProf, 1260); // +260ms >= 250ms: number updates to smoothed bar
+        const dStop = rDamp._smoothTripEfficiency({ fuelLPer100km: null, isDfco: false }, iceProf, 1400); // stopped -> both immediate
         assert(Math.abs(d0.fuelLPer100km - 8.0) < 0.01 && Math.abs(d0.fuelBarLPer100km - 8.0) < 0.01);
-        assert(d1.fuelBarLPer100km > 9.5 && d1.fuelBarLPer100km < 11.0, 'Curved bar must respond smoothly at 250ms, got ' + d1.fuelBarLPer100km);
-        assert(Math.abs(d1.fuelLPer100km - 8.0) < 0.01, 'Within 600ms window, numeric readout must hold steady');
-        assert(d2.fuelLPer100km > 11.0 && Math.abs(d2.fuelLPer100km - d2.fuelBarLPer100km) < 0.01, 'After 600ms, numeric readout must sync to smoothed bar value, got ' + d2.fuelLPer100km);
+        assert(d1.fuelBarLPer100km > 9.5 && d1.fuelBarLPer100km < 11.0, 'Curved bar must respond smoothly at 100ms, got ' + d1.fuelBarLPer100km);
+        assert(Math.abs(d1.fuelLPer100km - 8.0) < 0.01, 'Within 250ms window, numeric readout must hold steady');
+        assert(d2.fuelLPer100km > 11.0 && Math.abs(d2.fuelLPer100km - d2.fuelBarLPer100km) < 0.01, 'After 250ms, numeric readout must sync to smoothed bar value, got ' + d2.fuelLPer100km);
         assert.strictEqual(dStop.fuelLPer100km, null, 'Stopped (---) transition must update numeric immediately');
         assert.strictEqual(dStop.fuelBarLPer100km, null, 'Stopped (---) transition must update curved bar immediately');
         rDamp.close();
@@ -5335,7 +5342,7 @@ function inBox(x, y, box) {
         // Priority 1 active: CID 3D junction wins on HUD & Right-BC, CarPlay HUD crop stays on=0, hud_cid_lane shows below
         r.render(mkModel(), baseSettings, 3000);
         assert.strictEqual(r.lastSummary.rightWidgetPage, 'junction3d', 'Right-BC must auto-switch to 3D junction');
-        const rwCv = r.layers.right_widget.cv;
+        const rwCv = r.layers.rw_aux.cv;
         const rwAlpha = (x, y) => rwCv.d[(y * rwCv.w + x) * 4 + 3];
         assert(rwAlpha(70, 130) >= 230 && rwAlpha(386, 130) >= 230 && rwAlpha(70, 366) >= 230 && rwAlpha(386, 366) >= 230,
             'Right-BC 3D junction must render as a clean 4:3 rectangle with all 4 corners unclipped');
@@ -5632,7 +5639,7 @@ function inBox(x, y, box) {
         assert.strictEqual(rectsOverlap(r.layers.hud_main.rect, r.layers.hud_nav.rect), false, 'Reduced-Height + hud_main: hud_main and hud_nav strip must have 0 overlap');
         assert.strictEqual(rectsOverlap(r.layers.hud_nav.rect, r.layers.hud_junction.rect), false, 'Reduced-Height + hud_main: hud_nav strip and hud_junction must have 0 overlap');
 
-        // 7e. hudNavMode === 'oem_nav_vision' hides hud_nav & hud_road while keeping hud_cid_lane & hud_junction
+        // 7e. Legacy hudNavMode === 'oem_nav_vision' normalizes to yield_route and yields all 0x323 HUD layers during active route
         r.render(mkModel({
             telemetry: {
                 speedKmh: 55, stage: 'D', driveMode: 'comfort', media: { bcStep: 1, active: false },
@@ -5644,9 +5651,9 @@ function inBox(x, y, box) {
             },
             cidVision: { daemonAlive: true, app: 'amap', lane: Object.assign({ active: true }, demoLane), junction: { active: false, rgba: null }, layout: vc.layout },
         }), Object.assign({}, baseSettings, { hudNavMode: 'oem_nav_vision' }), 6100);
-        assert.strictEqual(r.layers.hud_nav.visible, false, 'oem_nav_vision must not draw duplicate hud_nav');
-        assert.strictEqual(r.layers.hud_road.visible, false, 'oem_nav_vision must not draw duplicate hud_road');
-        assert.strictEqual(r.layers.hud_cid_lane.visible, true, 'oem_nav_vision must still show hud_cid_lane');
+        assert.strictEqual(r.layers.hud_nav.visible, false, 'migrated oem_nav_vision -> yield_route must yield hud_nav');
+        assert.strictEqual(r.layers.hud_road.visible, false, 'migrated oem_nav_vision -> yield_route must yield hud_road');
+        assert.strictEqual(r.layers.hud_cid_lane.visible, false, 'migrated oem_nav_vision -> yield_route must yield hud_cid_lane on active route');
 
         // 7f. Unlocked hudNudgeY shifts right-side HUD nav/junction/lane layers freely while keeping left telemetry above ACC (y<=201)
         r.render(mkModel(), Object.assign({}, baseSettings, { hudLayoutProfile: 'reduced', hudLine1: 'efficiency_gear', hudNudgeY: 28 }), 6300);
@@ -5856,10 +5863,13 @@ function inBox(x, y, box) {
         vcCp.updateControl(ctrl);
         let pollTime = Date.now() + 1200;
         function observeEpoch(epoch) {
-            fs.writeFileSync(path.join(tmpCp, 'state.json'), JSON.stringify({
+            const stPath = path.join(tmpCp, 'state.json');
+            fs.writeFileSync(stPath, JSON.stringify({
                 rev: epoch, laneEpoch: epoch, ts: Date.now(), grabberAlive: true,
                 lane: { active: true, w: 64, h: 32, hash: 'same', lanes: [] },
             }));
+            const future = new Date(Date.now() + 50);
+            fs.utimesSync(stPath, future, future);
             pollTime += 300;
             return vcCp.pollState(pollTime);
         }
@@ -6078,11 +6088,11 @@ function inBox(x, y, box) {
         try {
             const d = new Diag(fakeSignals, fakeLog);
             await d.init();
-            powerCb('POWERDOWN_MODE_USER_OFF');
+            powerCb('COMMUNICATION_MODE_USER_OFF');
             now += 65000;
             handlers.VehicleCondition({ statusConditionVehicle: 12 });
             handlers.vehicleConditionNoCrc({ statusConditionVehicle: 12 });
-            assert.strictEqual(d.parked(), false, 'Ignition state 12 keeps diagnostics awake');
+            assert.strictEqual(d.parked(), false, 'Ignition state 12 keeps diagnostics awake during plain screen-off (50)');
             handlers.VehicleCondition({ statusConditionVehicle: 15 });
             now += 5000;
             assert.strictEqual(d.parked(), false, 'Other copy still reporting 12 keeps diagnostics awake');
@@ -6436,11 +6446,11 @@ function inBox(x, y, box) {
         // 4. tripArcTheme palettes (gray / orange / blue / red) + regenerated blue bottom slot
         const sampleRightPixel = (theme) => {
             rGear.render(iceModel, { enabled: true, rightWidgetMode: 'trip', widgetTrip: true, widgetMedia: false, tripArcTheme: theme }, 1200 + ['gray', 'orange', 'blue', 'red'].indexOf(theme) * 50);
-            const cv = rGear.layers.right_widget.cv;
+            const cv = rGear.layers.rw_trip.cv;
             const d = cv.d;
             let best = null;
-            for (let y = 240; y <= 318; y++) {
-                for (let x = 280; x <= 380; x++) {
+            for (let y = 240 - 56; y <= 318 - 56; y++) {
+                for (let x = 280 - 8; x <= 380 - 8; x++) {
                     const o = (y * cv.w + x) * 4;
                     if (d[o + 3] === 236) best = [d[o], d[o + 1], d[o + 2]];
                 }
@@ -7400,14 +7410,17 @@ function inBox(x, y, box) {
         assert.strictEqual(r.renderMediaFast(mMarqueeOnly, cfg, 3400), true, 'after drain, marquee must resume immediately');
         assert.strictEqual(pixelCalls.length, 1, 'after drain, 1 partial title packet must be uploaded');
 
-        // 5. Leaving media page clears _backdropCache/_mediaTitleBg/_mediaFooterBg; ending hudCalib drops hud_calib layer
+        // 5. Leaving media -> trip keeps lightweight 68KB _backdropCache while clearing _mediaTitleBg/_mediaFooterBg;
+        //    switching to 'off' clears _backdropCache; ending hudCalib drops hud_calib layer
         r._backdropCache = { sig: 'fake', coverRef: null, buf: Buffer.alloc(16) };
         r.render(mkModel(mkMedia(12, 3500), 'trip', false), cfg, 3500);
-        assert.strictEqual(r._backdropCache, null, 'switching away from media must clear _backdropCache');
+        assert.ok(r._backdropCache !== null, 'switching media -> trip keeps lightweight 68KB _backdropCache warm');
         assert.strictEqual(r._mediaTitleBg, null, 'switching away from media must clear _mediaTitleBg');
         assert.strictEqual(r._mediaFooterBg, null, 'switching away from media must clear _mediaFooterBg');
         assert(!r.layers.hud_calib, 'ending hudCalibActive must drop hud_calib layer');
         assert(droppedRefs.length >= 1, 'cr.drop must be called when dropping hud_calib');
+        r.render(mkModel(mkMedia(12, 3600), 'off', false), Object.assign({}, cfg, { widgetMedia: false, widgetTrip: false, widgetTpms: false }), 3600);
+        assert.strictEqual(r._backdropCache, null, 'switching to off must clear _backdropCache');
 
         // 6. Marquee interval is 66ms (15Hz GPU) / 100ms (10Hz CPU fallback) in main.js and jpeg_decoder.js has no ES2018 object spread
         const mainSrc = fs.readFileSync(path.join(APP_DIR, 'main.js'), 'utf8');
@@ -8264,8 +8277,8 @@ function inBox(x, y, box) {
         assert(firstUpload && firstUpload.rects && firstUpload.rects[0].w < 2048, 'must upload active width sub-rect, not full 2048px');
         assert(r.lastSummary.layerKB && r.lastSummary.layerKB.media_marquee >= 0, 'lastSummary.layerKB must track layers');
 
-        // 15Hz fast ticks during scroll -> only u_scroll/u_fade uniforms, zero extra texture uploads and zero right_widget uploads
-        const rwPixelsBefore = cr.ops.filter((o) => o.op === 'pixels' && o.ref === r.layers.right_widget.ref).length;
+        // 15Hz fast ticks during scroll -> only u_scroll/u_fade uniforms, zero extra texture uploads and zero rw_media uploads
+        const rwPixelsBefore = cr.ops.filter((o) => o.op === 'pixels' && o.ref === r.layers.rw_media.ref).length;
         const shiftsBefore = r.marqueeStats.uniformShifts;
         for (let i = 1; i <= 5; i++) {
             const m = makeModel();
@@ -8273,8 +8286,8 @@ function inBox(x, y, box) {
         }
         assert.strictEqual(r.marqueeStats.texUploads, 1, 'scrolling ticks must NOT re-upload marquee texture');
         assert(r.marqueeStats.uniformShifts > shiftsBefore, 'scrolling ticks must emit u_scroll uniform updates');
-        const rwPixelsAfter = cr.ops.filter((o) => o.op === 'pixels' && o.ref === r.layers.right_widget.ref).length;
-        assert.strictEqual(rwPixelsAfter, rwPixelsBefore, 'pure scroll ticks must NOT upload right_widget pixels');
+        const rwPixelsAfter = cr.ops.filter((o) => o.op === 'pixels' && o.ref === r.layers.rw_media.ref).length;
+        assert.strictEqual(rwPixelsAfter, rwPixelsBefore, 'pure scroll ticks must NOT upload rw_media pixels');
 
         // titleTexKey independence: changing remKey / coverRev / clusterNudgeX must NOT re-upload marquee texture
         r.render(makeModel({ media: { elapsedSec: 11, remainSec: 189, coverRev: 2 } }), Object.assign({}, baseSettings, { clusterNudgeX: 6 }), 3500);
@@ -8678,12 +8691,13 @@ function inBox(x, y, box) {
         assert.strictEqual(mg.visible, true, 'offline-changed GPU marquee must reveal once drained');
         rReal.close();
 
-        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.7 / 1.2.25 / 2.9.15 versions
+        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.11 / 1.2.26 / 2.9.19 / 2.9.15 versions
         const appSpec2 = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
         assert.strictEqual(appSpec2.memoryKB, undefined, 'app.json must NOT set memoryKB override');
-        assert.strictEqual(appSpec2.version, '0.10.7', 'app.json version must be 0.10.7');
-        assert.strictEqual(appSpec2.requires['cockpit-fullview'], '1.2.25', 'app.json must require cockpit-fullview 1.2.25');
-        assert.strictEqual(appSpec2.requires['waze-on-cluster'], '2.9.15', 'app.json must require waze-on-cluster 2.9.15');
+        assert.strictEqual(appSpec2.version, '0.10.11', 'app.json version must be 0.10.11');
+        assert.strictEqual(appSpec2.requires['cockpit-fullview'], '1.2.26', 'app.json must require cockpit-fullview 1.2.26');
+        assert.strictEqual(appSpec2.requires['waze-on-cluster'], '2.9.19', 'app.json must require waze-on-cluster 2.9.19');
+        assert.strictEqual(appSpec2.requires['cluster-render'], '2.9.15', 'app.json must require cluster-render 2.9.15');
         const brakeItem = appSpec2.settings.find((it) => it && it.key === 'brakeIndicator');
         assert.strictEqual(brakeItem && brakeItem.default, 'off', 'brakeIndicator default in app.json must be off');
         r.close();
@@ -10351,6 +10365,3317 @@ function inBox(x, y, box) {
             assert.ok(gitAttr.indexOf('vendor/cauliflowermossgrape-idrive7-apps/kit/runtime/fonts/cjk.json text eol=lf') >= 0, '.gitattributes must pin cjk.json to LF');
         } finally {
             fs.rmSync(tmp, { recursive: true, force: true });
+        }
+    });
+
+    await test('C053-Batch1-A: #348 sleep guard, parked getter compat, _scanIpc sleep skip & Top-3 VMA sanitization', async () => {
+        const cond = require(path.join(VENDOR, 'kit', 'runtime', 'condition'));
+        const { Diag } = require(path.join(VENDOR, 'kit', 'runtime', 'diag'));
+        const { SignalHub } = require(path.join(APP_DIR, 'signals'));
+        const perfSampler = require(path.join(APP_DIR, 'perf_sampler'));
+
+        // 1. T062 trace: state 7 + power 50 > 61s -> parked=false; power 0 (preserving offSince) -> parked=true; power 99 -> parked=false
+        let fakeNow = 1000000;
+        const origNow = Date.now;
+        Date.now = () => fakeNow;
+        try {
+            const watched = {};
+            let sendCalls = 0;
+            const fakeSignals = {
+                watch: (iface, inst, handlers) => { watched[iface] = handlers; return Promise.resolve({}); },
+                proxy: () => Promise.resolve({}),
+                on: () => Promise.resolve(),
+                onAvailable: () => Promise.resolve(),
+                call: () => {
+                    sendCalls++;
+                    if (sendCalls === 1) return Promise.resolve({ TasuErrorEnum: 'APP_REQUEST_TEMPORARILY_NOT_ACCEPTED' });
+                    return Promise.resolve({ TasuErrorEnum: 'NO_ERROR' });
+                },
+            };
+            const quietLog = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
+            const d = new Diag(fakeSignals, quietLog);
+            d.busyMs = 5;
+            await d.init();
+            assert.strictEqual(cond.powerSleeping(50), false, 'power 50 is plain screen-off, not explicit sleep');
+            assert.strictEqual(cond.powerSleeping(0), true, 'power 0 is explicit sleep');
+            assert.strictEqual(cond.powerSleeping(9), true, 'power 9 is explicit sleep');
+
+            watched[cond.IFACE].VehicleCondition({ statusConditionVehicle: 7 });
+            watched['de.bmw.infotainment.lifecycle.lifecycle.Lifecycle'].powerStateDetailed(50);
+            fakeNow += 61000;
+            assert.strictEqual(d.parked(), false, 'state 7 + screen-off 50 > 61s must NOT be parked');
+
+            watched['de.bmw.infotainment.lifecycle.lifecycle.Lifecycle'].powerStateDetailed(0);
+            assert.strictEqual(d.parked(), true, 'explicit sleep 0 preserving offSince > 60s must immediately be parked');
+
+            watched['de.bmw.infotainment.lifecycle.lifecycle.Lifecycle'].powerStateDetailed(99);
+            assert.strictEqual(d.parked(), false, 'wake power 99 must clear parked');
+
+            // BUSY wait interrupted by explicit sleep 9 across grace: calls 2 -> 1
+            sendCalls = 0;
+            const pReq = d.physical(0x12, 0x22, [0xF4, 0x42], 200, null, { retryBaseMs: 20 });
+            await new Promise((r) => setTimeout(r, 5));
+            watched['de.bmw.infotainment.lifecycle.lifecycle.Lifecycle'].powerStateDetailed(9);
+            fakeNow += 61000;
+            const res = await pReq;
+            assert.strictEqual(res, null, 'physical() held after BUSY sleep transition must return null');
+            assert.strictEqual(sendCalls, 1, 'BUSY retry must NOT send a 2nd request once parked');
+        } finally {
+            Date.now = origNow;
+        }
+
+        // 2. ReadOnlyDiag boolean getter parked=true must make SignalHub.isSleeping() === true & skip _scanIpc
+        const hub = new SignalHub({ settings: { get: () => true }, log: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } }, { noDiag: true });
+        hub.diag = { get parked() { return true; } };
+        assert.strictEqual(hub.isSleeping(), true, 'isSleeping() must support boolean getter diag.parked');
+        let dirScanned = false;
+        const origReaddir = fs.readdirSync;
+        fs.readdirSync = () => { dirScanned = true; return []; };
+        try {
+            hub._scanIpc();
+            assert.strictEqual(dirScanned, false, '_scanIpc() must return early when sleeping');
+        } finally {
+            fs.readdirSync = origReaddir;
+        }
+
+        // 3. Top-3 VMA parser & sanitizer (rank by private/anon without summing, strip paths/addresses/app names)
+        const fakeSmaps = [
+            '7f0000000000-7f0004000000 rw-p 00000000 00:00 0',
+            'Rss:              65536 kB',
+            'Private_Dirty:    61440 kB',
+            'Private_Clean:        0 kB',
+            'Anonymous:        61440 kB',
+            '7f0010000000-7f0012000000 r-xp 00000000 fd:01 123 /usr/lib/libvsomeip.so.3',
+            'Rss:              20480 kB',
+            'Private_Dirty:    16384 kB',
+            'Private_Clean:     2048 kB',
+            'Anonymous:            0 kB',
+            '7f0020000000-7f0021000000 rw-p 00000000 fd:01 456 /var/opt/secret_user_app/my_private_name.dat',
+            'Rss:              10240 kB',
+            'Private_Dirty:     8192 kB',
+            'Private_Clean:        0 kB',
+            'Anonymous:         8192 kB',
+            '7f0030000000-7f0030100000 rw-p 00000000 00:00 0 [heap]',
+            'Rss:               4096 kB',
+            'Private_Dirty:     4096 kB',
+            'Private_Clean:        0 kB',
+            'Anonymous:         4096 kB',
+        ].join('\n');
+        const vmaRes = perfSampler.parseTopVmas(fakeSmaps);
+        assert.strictEqual(vmaRes.status, 'ok');
+        assert.strictEqual(vmaRes.top.length, 3);
+        assert.strictEqual(vmaRes.top[0].label, '[anon]');
+        assert.strictEqual(vmaRes.top[0].privMB, 60, 'privMB must NOT sum priv+anon');
+        assert.strictEqual(vmaRes.top[1].label, 'libvsomeip.so.3');
+        assert.strictEqual(vmaRes.top[2].label, '[file]', 'arbitrary app paths must be sanitized to [file]');
+        assert.strictEqual(JSON.stringify(vmaRes).indexOf('secret_user_app'), -1, 'no raw path leakage');
+        assert.strictEqual(JSON.stringify(vmaRes).indexOf('7f00'), -1, 'no raw VMA address leakage');
+    });
+
+    await test('C053-Batch1-C: M-cluster linked lower group lift (y+h<=644, >=10px gap), panel-only yield & migration', async () => {
+        const { OverlayRenderer } = require(path.join(APP_DIR, 'overlay_renderer'));
+        const { migrateLaneSettings } = require(path.join(APP_DIR, 'driver_profile'));
+
+        // Legacy m_compat migration
+        const mig = { clusterProfile: 'm_compat' };
+        assert.strictEqual(migrateLaneSettings(mig), true);
+        assert.strictEqual(mig.mClusterMode, true);
+        const noMig = { clusterProfile: 'standard' };
+        migrateLaneSettings(noMig);
+        assert.strictEqual(noMig.mClusterMode, undefined);
+
+        // User's +20 center_panel config: eta_pill + cluster_cid_lane must NOT overlap and all panel layers <= 644
+        const r = new OverlayRenderer({ log: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } });
+        r.isBench = true;
+        const laneRgba = Buffer.alloc(64 * 24 * 4, 255);
+        const mkModel = (driveMode, mdriveActive) => ({
+            units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+            profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+            efficiency: { fuelLPer100km: 8.5, isDfco: false },
+            telemetry: {
+                speedKmh: 60, rpm: 2000, stage: 'D', gear: 4, driveMode: driveMode || 'comfort',
+                mdriveActive: Boolean(mdriveActive), oilTempC: 90, coolantTempC: 88, cabinTempC: 22, soc12: 85,
+                navRouteActive: true,
+                hudNav: { routeActive: true, hasLanes: false, eta: { text: '12:34', remainSec: 600, remainMeters: 5000 } },
+            },
+            cidVision: { app: 'amap', lane: { active: true, rgba: laneRgba, w: 64, h: 24, hash: 'h1' } },
+        });
+        const baseSettings = {
+            enabled: true, displayTarget: 'both', mapHostMode: 'center_panel',
+            mClusterMode: true, mClusterYieldSM: false, clusterPauseInSport: false,
+            clusterEtaPill: true, etaPillNudgeY: 20, clusterCidLaneNudgeY: 20,
+            amapLaneOutput: 'cutout', cabinTempDisplay: true,
+            cornerLeftDisplay: 'oil_cool', cornerRightDisplay: 'soc12',
+        };
+        r.render(mkModel('comfort', false), baseSettings, 10000);
+        assert.strictEqual(r.lastSummary.panelAllowed, true);
+        const ep = r.layers.eta_pill.rect;
+        const cl = r.layers.cluster_cid_lane.rect;
+        assert.ok(ep.y + ep.h <= 644, 'eta_pill bottom must be <= 644, got ' + (ep.y + ep.h));
+        assert.ok(cl.y + cl.h <= 644, 'cluster_cid_lane bottom must be <= 644, got ' + (cl.y + cl.h));
+        assert.ok(ep.y - (cl.y + cl.h) >= 10, 'gap between lane and eta must be >= 10px, got ' + (ep.y - (cl.y + cl.h)));
+        Object.keys(r.layers).forEach((k) => {
+            const ly = r.layers[k];
+            if (ly.target === 'panel' && ly.visible) {
+                assert.ok(ly.rect.y + ly.rect.h <= 644, 'panel layer ' + k + ' bottom must be <= 644, got ' + (ly.rect.y + ly.rect.h));
+            }
+        });
+
+        // M Sport yield_panel policy releases panel ONLY (no sportPaused / no -sport lease), HUD stays independent
+        r.render(mkModel('sport', false), Object.assign({}, baseSettings, { mClusterSportPolicy: 'yield_panel' }), 11000);
+        assert.strictEqual(r.lastSummary.mPanelYield, true);
+        assert.strictEqual(r.lastSummary.sportPaused, false, 'mPanelYield must NOT trigger legacy sportPaused');
+        assert.strictEqual(r.lastSummary.panelAllowed, false);
+        assert.strictEqual(r.lastSummary.showHud, true, 'HUD must stay independent on M panel yield');
+
+        // Non-M regular Sport mode does NOT trigger mPanelYield when mClusterMode is OFF
+        r.render(mkModel('sport', false), Object.assign({}, baseSettings, { mClusterMode: false }), 12000);
+        assert.strictEqual(r.lastSummary.mPanelYield, false);
+        assert.strictEqual(r.lastSummary.panelAllowed, true);
+    });
+
+    await test('C053-Batch1-D: BEV 6-unit decode, raw=1000 preserved, regen 0.0/99+, parked --- & early BEV detect', async () => {
+        const unitsMod = require(path.join(APP_DIR, 'units'));
+        const { bcEvToKmPerKwh } = require(path.join(APP_DIR, 'signals'));
+        const { EfficiencyTracker } = require(path.join(APP_DIR, 'efficiency'));
+        const { VehicleProfile } = require(path.join(APP_DIR, 'vehicle_profile'));
+
+        // All 6 vehicle EV unit enums decoded cleanly
+        assert.strictEqual(unitsMod.decodeCarUnits({ unitOfMeasurementConsumptionElectric: 1 }).evEffUnit, 'kwh_100km');
+        assert.strictEqual(unitsMod.decodeCarUnits({ unitOfMeasurementConsumptionElectric: 2 }).evEffUnit, 'mi_kwh');
+        assert.strictEqual(unitsMod.decodeCarUnits({ unitOfMeasurementConsumptionElectric: 3 }).evEffUnit, 'km_kwh');
+        assert.strictEqual(unitsMod.decodeCarUnits({ unitOfMeasurementConsumptionElectric: 4 }).evEffUnit, 'wh_km');
+        assert.strictEqual(unitsMod.decodeCarUnits({ unitOfMeasurementConsumptionElectric: 5 }).evEffUnit, 'wh_mi');
+        assert.strictEqual(unitsMod.decodeCarUnits({ unitOfMeasurementConsumptionElectric: 6 }).evEffUnit, 'kwh_100mi');
+        assert.strictEqual(unitsMod.decodeCarUnits({ unitOfMeasurementConsumptionElectric: 'KWH_PER_100ML' }).evEffUnit, 'kwh_100mi');
+
+        // Never blanket-discard raw=1000; respect commaPos & KombiIF 4095 sentinel
+        assert.strictEqual(bcEvToKmPerKwh(4095, 1, 1, false), null, '4095 is invalid sentinel');
+        assert.strictEqual(bcEvToKmPerKwh(1000, 1, 1, false), 1, '1000 with commaPos=1 -> 100.0 kWh/100km -> 1 km/kWh');
+        assert.strictEqual(bcEvToKmPerKwh(1000, 1, 2, false), 10, '1000 with commaPos=2 -> 10.00 kWh/100km -> 10 km/kWh');
+        assert.strictEqual(bcEvToKmPerKwh(1000, 4, 0, false), 1, '1000 Wh/km -> 1 km/kWh');
+
+        // T062 reproduction: 50 km/h engine-off with -5 / 0 / 50 / missing kW
+        const et = new EfficiencyTracker();
+        const uKwh = { evEffUnit: 'kwh_100km' };
+        const uMi = { evEffUnit: 'mi_kwh' };
+        const rNeg = et.update({ speedKmh: 50, engineOn: false, hvKw: -5 }, 1000);
+        assert.strictEqual(rNeg.evIsRegen, true);
+        assert.strictEqual(unitsMod.formatEvEff(rNeg.evKmPerKwh, uKwh, { isRegen: rNeg.evIsRegen }).value, '0.0', 'regen must show 0.0 kWh/100km');
+        assert.strictEqual(unitsMod.formatEvEff(rNeg.evKmPerKwh, uMi, { isRegen: rNeg.evIsRegen }).value, '99+', 'reciprocal regen must show 99+ without div-by-zero');
+
+        const rZero = et.update({ speedKmh: 50, engineOn: false, hvKw: 0 }, 2000);
+        assert.strictEqual(unitsMod.formatEvEff(rZero.evKmPerKwh, uKwh, { isRegen: rZero.evIsRegen }).value, '0.0');
+
+        const rHigh = et.update({ speedKmh: 50, engineOn: false, hvKw: 50 }, 3000);
+        assert.strictEqual(rHigh.evIsRegen, false);
+        assert.strictEqual(unitsMod.formatEvEff(rHigh.evKmPerKwh, uKwh, { isRegen: rHigh.evIsRegen }).value, '99.9');
+
+        const rPark = et.update({ speedKmh: 0, engineOn: false, hvKw: -5 }, 4000);
+        assert.strictEqual(rPark.evIsRegen, false, 'parked must NOT fake regen');
+        assert.strictEqual(unitsMod.formatEvEff(rPark.evKmPerKwh, uKwh, { isRegen: rPark.evIsRegen }).value, '---');
+
+        const rMiss = et.update({ speedKmh: 50, engineOn: false, hvKw: null }, 5000);
+        assert.strictEqual(rMiss.evIsRegen, false);
+        assert.strictEqual(unitsMod.formatEvEff(rMiss.evKmPerKwh, uKwh, { isRegen: rMiss.evIsRegen }).value, '---');
+
+        // Early startup BEV detection without 3s delay
+        const vp = new VehicleProfile();
+        const evProf = vp.evaluate({ soc: 80, erangeKm: 320, rpm: 0 }, { vehicle: 'auto' }, uKwh, 1000);
+        assert.strictEqual(evProf.vehicleType, 'bev', 'BEV with erange & no ICE signals must be detected immediately');
+    });
+
+    await test('C053-Batch1-E: Pure FullView 4x4 anchor, BC page persistence, 6x6 equalizer & odometer', async () => {
+        const { OverlayRenderer } = require(path.join(APP_DIR, 'overlay_renderer'));
+        const { resolveRightWidgetPage } = require(path.join(APP_DIR, 'media_tracker'));
+        const { formatOdometer } = require(path.join(APP_DIR, 'units'));
+
+        // 1. Odometer formatting (0, positive km/mi, invalid)
+        assert.strictEqual(formatOdometer(0, { distUnit: 'km' }).text, '0 km');
+        assert.strictEqual(formatOdometer(12345, { distUnit: 'km' }).text, '12345 km');
+        assert.strictEqual(formatOdometer(100, { distUnit: 'mi' }).text, '62 mi');
+        assert.strictEqual(formatOdometer(null, { distUnit: 'km' }).text, '-- km');
+        assert.strictEqual(formatOdometer(16777215, { distUnit: 'km' }).text, '-- km');
+
+        // 2. BC page persistence & startup default (skips temporary alert/charging/junction3d/off)
+        const bcSet = { widgetMedia: true, widgetTrip: true, widgetTpms: true, bcDefaultPage: 'last', bcLastPage: 'tpms' };
+        assert.strictEqual(resolveRightWidgetPage(bcSet, { active: true, bcStep: 0 }, false, 0), 'tpms');
+        assert.strictEqual(resolveRightWidgetPage(Object.assign({}, bcSet, { bcDefaultPage: 'trip' }), { active: true, bcStep: 0 }, false, 0), 'trip');
+
+        // 3. Pure FullView 4x4 transparent panel anchor inside _fullviewHostRect (144,76,1632,540)
+        const r = new OverlayRenderer({ log: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } });
+        r.isBench = true;
+        const persisted = [];
+        r.onStableBcPage = (p) => persisted.push(p);
+        const pureModel = {
+            units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+            profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+            efficiency: {},
+            telemetry: { speedKmh: 0, rpm: 0, stage: 'P', odoKm: 24680, media: { active: true, title: 'Song', bcStep: 0 } },
+        };
+        const pureSettings = {
+            enabled: true, displayTarget: 'both', mapHostMode: 'fullview_dials',
+            widgetMedia: false, widgetTrip: false, widgetTpms: false,
+            belowSpeedLine1: 'off', belowSpeedLine2: 'off', gearDisplay: 'off',
+            cabinTempDisplay: false, brakeIndicator: 'off', cornerLeftDisplay: 'off', cornerRightDisplay: 'off',
+            hvSocGauge: false, clusterSpeedOverlay: 'off', clusterTurnCard: false, clusterEtaPill: false,
+        };
+        r.render(pureModel, pureSettings, 10000);
+        assert.strictEqual(r.lastSummary.fullviewAnchorActive, true, 'pure FullView must activate 4x4 anchor');
+        const anc = r.layers.fullview_anchor;
+        assert.ok(anc && anc.visible && anc.rect.w === 4 && anc.rect.h === 4, 'anchor must be 4x4 visible');
+        assert.ok(anc.rect.x >= 144 && anc.rect.x + 4 <= 144 + 1632 && anc.rect.y >= 76 && anc.rect.y + 4 <= 76 + 540, 'anchor must intersect _fullviewHostRect');
+        assert.ok(anc.cv.d.every((b) => b === 0), 'anchor RGBA must be all-zero transparent');
+
+        // Enabling any panel widget immediately hides 4x4 anchor; stepping BC persists stable page only
+        r.render(pureModel, Object.assign({}, pureSettings, { widgetMedia: true, widgetTrip: true }), 11000);
+        assert.strictEqual(r.lastSummary.fullviewAnchorActive, false);
+        assert.strictEqual(r.layers.fullview_anchor.visible, false);
+
+        // Step BC to 'trip' -> persists 'trip', and next tick with updated bcLastPage must NOT double-jump!
+        const bcDynSet = Object.assign({}, pureSettings, { widgetMedia: true, widgetTrip: true, widgetTpms: true, bcDefaultPage: 'last', bcLastPage: 'media' });
+        r.onStableBcPage = (p) => { persisted.push(p); bcDynSet.bcLastPage = p; };
+        pureModel.telemetry.media.bcStep = 1;
+        r.render(pureModel, bcDynSet, 12000);
+        assert.strictEqual(r.lastSummary.rightWidgetPage, 'trip');
+        assert.strictEqual(persisted[persisted.length - 1], 'trip');
+        r.render(pureModel, bcDynSet, 12500);
+        assert.strictEqual(r.lastSummary.rightWidgetPage, 'trip', 'persisting bcLastPage must NOT cause next-tick double-jump');
+        // Temporary alert override must NOT persist 'tpms'
+        pureModel.previewAlert = { id: 'tpms', severity: 'amber', seq: 1, title: 'LOW' };
+        pureModel.telemetry.media.bcStep = 1;
+        r.render(pureModel, bcDynSet, 13000);
+        assert.strictEqual(persisted.length, 1, 'temporary alert must NOT overwrite persisted bcLastPage');
+    });
+
+    await test('C053-Batch2-B: multi-rect dirty diffing, pixels=false prevBuf guard, GPU shader fallbacks & preload revocation', async () => {
+        const EventEmitter = require('events');
+        const { OverlayRenderer, diffDirtyRects } = require(path.join(APP_DIR, 'overlay_renderer'));
+
+        // 1. diffDirtyRects: sparse 2-corner update -> 2 rects; >16 rects -> <=16; dense -> null; pixel parity
+        const w = 120, h = 80;
+        const a = Buffer.alloc(w * h * 4, 0);
+        const b = Buffer.from(a);
+        b[0] = 255; b[3] = 255; // top-left pixel
+        b[((h - 1) * w + (w - 1)) * 4] = 200; b[((h - 1) * w + (w - 1)) * 4 + 3] = 255; // bottom-right pixel
+        const r2 = diffDirtyRects(a, b, w, h, 16);
+        assert.ok(Array.isArray(r2) && r2.length === 2, '2-corner diff must emit 2 dirty rects, got ' + (r2 && r2.length));
+
+        // >16 small scattered pixels -> merged down to <= 16
+        const c = Buffer.from(a);
+        for (let i = 0; i < 20; i++) {
+            const x = (i % 5) * 24;
+            const y = Math.floor(i / 5) * 20;
+            c[(y * w + x) * 4] = 123;
+            c[(y * w + x) * 4 + 3] = 255;
+        }
+        const rCap = diffDirtyRects(a, c, w, h, 16);
+        assert.ok(Array.isArray(rCap) && rCap.length <= 16 && rCap.length >= 1, 'scattered >16 must merge to <= 16');
+
+        // Dense diff (>78%) -> null (whole frame)
+        const d = Buffer.alloc(w * h * 4, 99);
+        assert.strictEqual(diffDirtyRects(a, d, w, h, 16), null, 'dense diff must fall back to whole frame');
+
+        // 2. pixels() === false must NOT advance prevBuf; accepted call advances prevBuf
+        const fakeCr = new EventEmitter();
+        let nextRef = 1;
+        let acceptPixels = false;
+        const pixelCalls = [];
+        const effectCalls = [];
+        const uniformCalls = [];
+        const animateCalls = [];
+        const setCalls = [];
+        const dropCalls = [];
+        fakeCr.ready = true;
+        fakeCr.hostLayers = true;
+        fakeCr.hostMask = true;
+        fakeCr.renderState = true;
+        fakeCr.texts = false;
+        fakeCr.preload = true;
+        fakeCr.layers = new Map();
+        fakeCr.connect = () => {};
+        fakeCr.close = () => {};
+        fakeCr.host = () => {};
+        fakeCr.unhost = () => {};
+        fakeCr.image = (opts) => { const ref = nextRef++; fakeCr.layers.set(ref, { opts, have: false }); return ref; };
+        fakeCr.effect = (opts) => { const ref = nextRef++; effectCalls.push({ ref, opts }); fakeCr.layers.set(ref, { opts }); return ref; };
+        fakeCr.uniform = (ref, name, v) => { uniformCalls.push({ ref, name, v }); };
+        fakeCr.animate = (ref, opts) => { animateCalls.push({ ref, opts }); return 1; };
+        fakeCr.set = (ref, opts) => { setCalls.push({ ref, opts }); };
+        fakeCr.drop = (ref) => { dropCalls.push(ref); fakeCr.layers.delete(ref); };
+        fakeCr.pixels = (ref, rects, px) => {
+            pixelCalls.push({ ref, rects, len: px.length, ok: acceptPixels });
+            return acceptPixels;
+        };
+
+        const r = new OverlayRenderer({ log: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } });
+        r.isBench = true;
+        r.cr = fakeCr;
+        r.ready = true;
+        r.connected = true;
+        r.crHostLayers = true;
+        r.crHostMask = true;
+        r.crRenderState = true;
+        // Wire layer error handler as connect() does
+        fakeCr.on('layer', (ref, state) => {
+            if (state === 'error' && r._mediaProgGpu && ref === r._mediaProgGpu.ref) {
+                r._mediaProgGpuFailed = true; r.effectStats.progFallbacks++; r._dropMediaProgGpu(); r.lastRightWidgetKey = ''; r._lastMediaStaticKey = '';
+            }
+            if (state === 'error' && r._brakeGpu && ref === r._brakeGpu.ref) {
+                r._brakeGpuFailed = true; r.effectStats.brakeFallbacks++; r._dropBrakeGpu();
+            }
+        });
+
+        const baseM = {
+            units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+            profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+            efficiency: {},
+            telemetry: {
+                speedKmh: 50, rpm: 1800, stage: 'D', gear: 3, brakeBar: 20,
+                media: { active: true, playing: true, title: 'Track A', artist: 'Artist', totalSec: 200, elapsedSec: 50, remainSec: 150, frac: 0.25, bcStep: 0 },
+            },
+        };
+        const baseS = { enabled: true, displayTarget: 'both', mapHostMode: 'fullview_dials', widgetMedia: true, widgetTrip: true, brakeIndicator: 'bar_only' };
+
+        // Rejected pixels -> prevBuf stays null (and per C057-T073 P1-2, media sub-layers wait for main commit)
+        acceptPixels = false;
+        r.render(baseM, baseS, 10000);
+        assert.strictEqual(r.layers.rw_media.prevBuf, null, 'rejected cr.pixels() must NOT populate prevBuf');
+
+        // Accepted pixels -> prevBuf populated & GPU progress bar + brake rail effects created
+        acceptPixels = true;
+        r.render(baseM, baseS, 10500);
+        assert.ok(r.layers.rw_media.prevBuf !== null, 'accepted cr.pixels() must populate prevBuf');
+        assert.ok(effectCalls.length >= 2, 'GPU progress bar & brake rail effects must be created');
+        assert.ok(uniformCalls.some((u) => u.name === 'u_prog'), 'u_prog uniform must be sent');
+        assert.ok(uniformCalls.some((u) => u.name === 'u_brake'), 'u_brake uniform must be sent');
+
+        // BC page switch must NOT emit removed BC dots shader or invalid opacity animate
+        baseM.telemetry.media.bcStep = 1;
+        r.render(baseM, baseS, 11000);
+        assert.strictEqual(uniformCalls.some((u) => u.name === 'u_dots'), false, 'BC dots u_dots must be removed');
+        assert.strictEqual(animateCalls.some((a) => a.opts && a.opts.property === 'opacity'), false, 'invalid opacity animate must never be sent');
+
+        // Layer error on media progress shader falls back ONLY media progress to CPU, keeping brake shader alive
+        const progRef = r._mediaProgGpu.ref;
+        fakeCr.emit('layer', progRef, 'error', 'compile');
+        assert.strictEqual(r._mediaProgGpuFailed, true);
+        assert.strictEqual(r.effectStats.progFallbacks, 1);
+        assert.strictEqual(r._brakeGpuFailed, false, 'per-item fallback must NOT disable unrelated brake shader');
+
+        // Short-term preload on phoneCallYield activates preload:true and revokes immediately on sleep
+        baseM.telemetry.callActive = true;
+        r.render(baseM, baseS, 12000);
+        assert.strictEqual(r._panelPreloadActive, true, 'short phoneCallYield must activate preload');
+        assert.ok(setCalls.some((s) => s.opts && s.opts.preload === true), 'cr.set({preload:true}) must be sent');
+        baseM.telemetry.carLocked = true;
+        r.render(baseM, baseS, 12500);
+        assert.strictEqual(r._panelPreloadActive, false, 'sleep must immediately revoke preload');
+        assert.ok(setCalls.some((s) => s.opts && s.opts.preload === false), 'cr.set({preload:false}) must be sent on sleep');
+        r.close();
+    });
+
+    await test('C053-Batch2-F: HUD pure background ctl.sock send, restart replay, older WOC silent fallback & sleep guard', async () => {
+        const net = require('net');
+        const { OverlayRenderer } = require(path.join(APP_DIR, 'overlay_renderer'));
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-hudf-'));
+        const statusPath = path.join(tmp, 'status.json');
+        const ctlPath = process.platform === 'win32'
+            ? ('\\\\.\\pipe\\cockpit-hudf-' + process.pid + '-' + Date.now())
+            : path.join(tmp, 'ctl.sock');
+        const received = [];
+        const srv = net.createServer((c) => {
+            let buf = '';
+            c.on('data', (d) => { buf += d.toString('utf8'); });
+            c.on('end', () => { if (buf.trim()) received.push(buf.trim()); });
+        });
+        await new Promise((res) => srv.listen(ctlPath, res));
+        try {
+            const r = new OverlayRenderer({
+                log: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+                wazeStatusPath: statusPath,
+                wazeCtlPath: ctlPath,
+            });
+            r.isBench = true;
+            const mkM = (sleeping) => ({
+                units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+                profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+                efficiency: {},
+                telemetry: { speedKmh: 0, rpm: 0, carLocked: Boolean(sleeping) },
+            });
+
+            const waitLen = async (n) => {
+                const deadline = Date.now() + 1000;
+                while (received.length < n && Date.now() < deadline) {
+                    await new Promise((res) => setTimeout(res, 15));
+                }
+            };
+
+            // 1. Older WOC without hud_filter field -> ZERO ctl commands sent
+            fs.writeFileSync(statusPath, JSON.stringify({ state: 'showing', target: 'map', turn_card: 'off' }));
+            r.render(mkM(false), { enabled: true, hudNavMode: 'map_projection', hudMapPureFilter: true }, 1000);
+            await new Promise((res) => setTimeout(res, 50));
+            assert.strictEqual(received.length, 0, 'older WOC omitting hud_filter must not receive commands');
+
+            // 2. Supported WOC reporting hud_filter:"off" -> legacy boolean true normalizes to "auto"; explicit "pure" sends "pure"
+            fs.writeFileSync(statusPath, JSON.stringify({ state: 'showing', target: 'map', turn_card: 'off', hud_filter: 'off' }));
+            r.render(mkM(false), { enabled: true, hudNavMode: 'map_projection', hudMapPureFilter: 'pure' }, 2000);
+            await waitLen(1);
+            assert.strictEqual(received.length, 1);
+            assert.strictEqual(JSON.parse(received[0]).cmd, 'hud_filter');
+            assert.strictEqual(JSON.parse(received[0]).mode, 'pure');
+
+            // 3. Sleeping must NOT send commands even on mismatch
+            r.render(mkM(true), { enabled: true, hudNavMode: 'map_projection', hudMapPureFilter: false }, 6000);
+            await new Promise((res) => setTimeout(res, 50));
+            assert.strictEqual(received.length, 1, 'sleeping must NOT send ctl.sock commands');
+
+            // 4. Wake + user disables -> sends mode:"off"
+            fs.writeFileSync(statusPath, JSON.stringify({ state: 'showing', target: 'map', turn_card: 'off', hud_filter: 'pure' }));
+            r.render(mkM(false), { enabled: true, hudNavMode: 'map_projection', hudMapPureFilter: false }, 7000);
+            await waitLen(2);
+            assert.strictEqual(received.length, 2);
+            assert.strictEqual(JSON.parse(received[1]).mode, 'off');
+            r.close();
+        } finally {
+            await new Promise((res) => srv.close(() => res()));
+            fs.rmSync(tmp, { recursive: true, force: true });
+        }
+    });
+
+    await test('C053-PlanA: WOC HUD ctl.sock takeover, OEM-safe presets, anti-loop & HUD coexist zero-overlap layout', async () => {
+        const net = require('net');
+        const { OverlayRenderer, resolveWocHudPreset } = require(path.join(APP_DIR, 'overlay_renderer'));
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-huda-'));
+        const statusPath = path.join(tmp, 'status.json');
+        const ctlPath = process.platform === 'win32'
+            ? ('\\\\.\\pipe\\cockpit-huda-' + process.pid + '-' + Date.now())
+            : path.join(tmp, 'ctl.sock');
+        const received = [];
+        const srv = net.createServer((c) => {
+            let buf = '';
+            c.on('data', (d) => { buf += d.toString('utf8'); });
+            c.on('end', () => { if (buf.trim()) received.push(buf.trim()); });
+        });
+        await new Promise((res) => srv.listen(ctlPath, res));
+        try {
+            // Verify HUD v2 2-tier OEM keep-out preset geometry (Standard & Compat) on 800x480 HUD
+            const pStd = resolveWocHudPreset('standard', 0, 0, false);
+            const pStdCompat = resolveWocHudPreset('standard', 0, 0, true);
+            const pCmp = resolveWocHudPreset('compact', 0, 0, false);
+            const pLegacy = resolveWocHudPreset('xlarge', 0, 0, false);
+            assert.strictEqual(pStd.pct, 36);
+            assert.strictEqual(pStd.w, 288);
+            assert.strictEqual(pStd.h, 288);
+            assert.strictEqual(pStd.crop, 1);
+            assert.strictEqual(pStd.x, 408);
+            assert.strictEqual(pStd.y, 100);
+            assert.strictEqual(pStd.dx, 152);
+            assert.strictEqual(pStd.dy, 4);
+            assert(pStd.x > 404 && pStd.x + pStd.w <= 704 && pStd.y >= 96 && pStd.y + pStd.h <= 388, 'standard preset strictly clears OEM keep-out (x>404)');
+            assert.strictEqual(pStdCompat.w, 288);
+            assert.strictEqual(pStdCompat.h, 240);
+            assert.strictEqual(pStdCompat.x, 408);
+            assert.strictEqual(pStdCompat.y, 148);
+            assert.strictEqual(pStdCompat.dx, 152);
+            assert.strictEqual(pStdCompat.dy, 28);
+            assert.strictEqual(pCmp.pct, 30);
+            assert.strictEqual(pCmp.w, 240);
+            assert.strictEqual(pCmp.h, 240);
+            assert.strictEqual(pLegacy.w, 288, 'legacy xlarge falls back to standard');
+
+            const r = new OverlayRenderer({
+                log: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+                wazeStatusPath: statusPath,
+                wazeCtlPath: ctlPath,
+            });
+            r.isBench = true;
+            const mkModel = (opts) => {
+                const o = opts || {};
+                return {
+                    units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+                    profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+                    efficiency: {},
+                    telemetry: {
+                        speedKmh: 45,
+                        rpm: 1600,
+                        carLocked: Boolean(o.sleeping),
+                        driveMode: o.sport ? 'sport' : 'comfort',
+                        callRinging: Boolean(o.callRinging),
+                        hudNav: {
+                            routeActive: Boolean(o.routeActive),
+                            guide: o.routeActive ? 'CarPlay' : null,
+                            wocHudShowing: Boolean(o.wocHudShowing),
+                            popupSlot: o.popupSlot || '',
+                            show: o.routeActive ? {
+                                dir: 'RIGHT',
+                                dist: '350',
+                                unit: 'm',
+                                road: '芙蓉西路',
+                                exitBadge: '14B',
+                                lanes: { lanes: [{ dirs: ['STRAIGHT_ON'], active: false }, { dirs: ['RIGHT'], active: true }] },
+                            } : null,
+                            eta: o.routeActive ? { text: '18:38', remainSec: 360, remainMeters: 3200 } : null,
+                        },
+                    },
+                    cidVision: {
+                        app: 'amap',
+                        junction: { active: true, hash: 'j1', w: 120, h: 90, rgba: Buffer.alloc(120 * 90 * 4, 200) },
+                        lane: { active: true, hash: 'l1', w: 160, h: 40, rgba: Buffer.alloc(160 * 40 * 4, 200) },
+                    },
+                };
+            };
+            const waitLen = async (n) => {
+                const deadline = Date.now() + 1000;
+                while (received.length < n && Date.now() < deadline) {
+                    await new Promise((res) => setTimeout(res, 15));
+                }
+            };
+
+            // 1. Old WOC without `hud` field -> silent no-op
+            fs.writeFileSync(statusPath, JSON.stringify({ state: 'showing', target: 'map' }));
+            r.render(mkModel({ routeActive: true }), { enabled: true, displayTarget: 'both', hudNavMode: 'map_projection', hudMapMode: 'always' }, 1000);
+            await new Promise((res) => setTimeout(res, 40));
+            assert.strictEqual(received.length, 0, 'older WOC omitting hud field must not receive hud ctl commands');
+
+            // 2. hudNavMode='map_projection' -> sends exact HUD v2 atomic preset (with hud_w/h/crop) & hud_keep_shown='0'
+            fs.writeFileSync(statusPath, JSON.stringify({ state: 'showing', target: 'map', hud: 0, hud_state: 'off', hud_width_pct: 0, hud_w: 0, hud_h: 0, hud_crop: 0, hud_x: 0, hud_y: 0, hud_keep_shown: 0 }));
+            r.render(mkModel({ routeActive: false }), { enabled: true, displayTarget: 'both', hudNavMode: 'map_projection', hudMapMode: 'always', hudMapSize: 'standard', hudShowVitals: false, hudHeadway: 'off' }, 2000);
+            await waitLen(1);
+            const c1 = JSON.parse(received[0]);
+            assert.strictEqual(c1.cmd, 'hud');
+            assert.strictEqual(c1.on, '1');
+            assert.strictEqual(c1.hud_width_pct, '36');
+            assert.strictEqual(c1.hud_w, '288');
+            assert.strictEqual(c1.hud_h, '288');
+            assert.strictEqual(c1.hud_crop, '1');
+            assert.strictEqual(c1.hud_x, '152');
+            assert.strictEqual(c1.hud_y, '4');
+            assert.strictEqual(c1.hud_keep_shown, '0', 'hud_keep_shown must stay 0 so OEM popups take priority');
+
+            // 3. Anti-loop guard: if WOC reports clamped coords with hud=1, max 2 sends then silent
+            fs.writeFileSync(statusPath, JSON.stringify({ state: 'showing', target: 'map', hud: 1, hud_state: 'showing', hud_width_pct: 36, hud_w: 288, hud_h: 288, hud_crop: 1, hud_x: 100, hud_y: 20, hud_keep_shown: 0 }));
+            r.render(mkModel({ routeActive: false, wocHudShowing: true }), { enabled: true, displayTarget: 'both', hudNavMode: 'map_projection', hudMapMode: 'always', hudMapSize: 'standard', hudShowVitals: false, hudHeadway: 'off' }, 5500);
+            await waitLen(2);
+            assert.strictEqual(received.length, 2, '2nd attempt allowed on mismatch');
+            r.render(mkModel({ routeActive: false, wocHudShowing: true }), { enabled: true, displayTarget: 'both', hudNavMode: 'map_projection', hudMapMode: 'always', hudMapSize: 'standard', hudShowVitals: false, hudHeadway: 'off' }, 9000);
+            await new Promise((res) => setTimeout(res, 40));
+            assert.strictEqual(received.length, 2, 'anti-loop must stop after 2 retries on hardware-clamped coords');
+
+            // 4. nav_only without route -> turns WOC HUD off (clearing hud_w/h/crop); Sleep -> silent
+            r.render(mkModel({ routeActive: false, wocHudShowing: true }), { enabled: true, displayTarget: 'both', hudNavMode: 'map_projection', hudMapMode: 'nav_only', hudShowVitals: false, hudHeadway: 'off' }, 12500);
+            await waitLen(3);
+            const cOff = JSON.parse(received[2]);
+            assert.strictEqual(cOff.on, '0');
+            assert.strictEqual(cOff.hud_w, '0');
+            assert.strictEqual(cOff.hud_h, '0');
+            assert.strictEqual(cOff.hud_crop, '0');
+            r.render(mkModel({ routeActive: true, sleeping: true }), { enabled: true, displayTarget: 'both', hudNavMode: 'map_projection', hudMapMode: 'always', hudShowVitals: false, hudHeadway: 'off' }, 16000);
+            await new Promise((res) => setTimeout(res, 40));
+            assert.strictEqual(received.length, 3, 'sleeping must send zero ctl commands');
+
+            // 5. Compat layout with left telemetry ON -> hud_nav at x=408, w=288, h=44 strictly above 288x240 WOC map (y=148)
+            fs.writeFileSync(statusPath, JSON.stringify({ state: 'showing', target: 'map', hud: 1, hud_state: 'showing', hud_width_pct: 36, hud_w: 288, hud_h: 240, hud_crop: 1, hud_x: 152, hud_y: 28, hud_keep_shown: 0 }));
+            r.render(mkModel({ routeActive: true, wocHudShowing: true }), {
+                enabled: true, displayTarget: 'both', hudNavMode: 'map_projection',
+                hudMapMode: 'always', hudMapSize: 'standard', hudMapNavOverlay: true,
+                hudShowVitals: true, hudLine1: 'efficiency_gear', hudShowRoad: true, hudShowTurn: true,
+            }, 20000);
+            assert.strictEqual(r.lastSummary.wocHudCoexist, true);
+            assert.strictEqual(r.lastSummary.wocHudCompat, true);
+            assert.strictEqual(r.layers.hud_nav.visible, true, 'hud_nav must show in compat top bar mode');
+            assert.strictEqual(r.layers.hud_nav.rect.w, 288);
+            assert.strictEqual(r.layers.hud_nav.rect.h, 44);
+            assert(r.layers.hud_nav.rect.x >= 406, 'must clear left hud_main (x<=404)');
+            assert(r.layers.hud_nav.rect.y + r.layers.hud_nav.rect.h <= r.lastSummary.wocHudTargetRect.y, 'must not overlap WOC HUD map below');
+            assert.strictEqual(Boolean(r.layers.hud_road && r.layers.hud_road.visible), false, 'hud_road folded into top strip');
+            assert.strictEqual(Boolean(r.layers.hud_junction && r.layers.hud_junction.visible), false, 'CID junction suppressed over WOC HUD map');
+            assert.strictEqual(Boolean(r.layers.hud_cid_lane && r.layers.hud_cid_lane.visible), false, 'standalone hud_cid_lane folded into hud_nav');
+
+            // 6. Standard side-by-side layout with left telemetry OFF -> hud_nav at x=136, y=100, 268x100 beside 288x288 map (x=408)
+            r.render(mkModel({ routeActive: true, wocHudShowing: true }), {
+                enabled: true, displayTarget: 'both', hudNavMode: 'map_projection',
+                hudMapMode: 'always', hudMapSize: 'standard', hudMapNavOverlay: true,
+                hudShowVitals: false, hudHeadway: 'off', hudShowRoad: true, hudShowTurn: true,
+            }, 24000);
+            assert.strictEqual(r.lastSummary.wocHudCompat, false);
+            assert.strictEqual(r.layers.hud_nav.visible, true);
+            assert.strictEqual(r.layers.hud_nav.rect.w, 268, 'standard side-by-side nav+lane card is 268x100');
+            assert.strictEqual(r.layers.hud_nav.rect.h, 100);
+            assert.strictEqual(r.layers.hud_nav.rect.x, 136);
+            assert.strictEqual(r.layers.hud_nav.rect.y, 100);
+            assert(r.layers.hud_nav.rect.x + r.layers.hud_nav.rect.w <= r.lastSummary.wocHudTargetRect.x - 4, 'left card must clear right WOC map');
+            assert(r.layers.hud_nav.rect.y + r.layers.hud_nav.rect.h <= 200, 'left card must stay above OEM ACC (202)');
+
+            // 7. hudMapNavOverlay=false hides hud_nav; popup yields HUD; switching back to own_nav_minimap turns WOC HUD off
+            r.render(mkModel({ routeActive: true, wocHudShowing: true }), {
+                enabled: true, displayTarget: 'both', hudNavMode: 'map_projection',
+                hudMapMode: 'always', hudMapNavOverlay: false,
+            }, 28000);
+            assert.strictEqual(r.layers.hud_nav.visible, false);
+            r.render(mkModel({ routeActive: true, wocHudShowing: true, popupSlot: '0x301' }), {
+                enabled: true, displayTarget: 'both', hudNavMode: 'map_projection',
+                hudMapMode: 'always', hudMapNavOverlay: true,
+            }, 32000);
+            assert.strictEqual(r.layers.hud_nav.visible, false, 'OEM HUD popup must yield hud_nav');
+            r.render(mkModel({ routeActive: true, wocHudShowing: true }), {
+                enabled: true, displayTarget: 'both', hudNavMode: 'own_nav_minimap',
+            }, 36000);
+            await waitLen(5);
+            assert.strictEqual(JSON.parse(received[received.length - 1]).on, '0', 'leaving map_projection must turn WOC HUD off');
+
+            r.close();
+        } finally {
+            await new Promise((res) => srv.close(() => res()));
+            fs.rmSync(tmp, { recursive: true, force: true });
+        }
+    });
+
+    await test('C053-T063: P1-1..P1-5 & P2-1..P2-5 targeted behavior regressions', async () => {
+        const net = require('net');
+        const { Diag } = require(path.join(KIT_RT, 'diag'));
+        const { decodeCarUnits } = require(path.join(APP_DIR, 'units'));
+        const { SignalHub, driveModeOf } = require(path.join(APP_DIR, 'signals'));
+        const { OverlayRenderer, diffDirtyRects } = require(path.join(APP_DIR, 'overlay_renderer'));
+        const { DriverProfileStore } = require(path.join(APP_DIR, 'driver_profile'));
+
+        // P1-1: POWERDOWN (7) is explicit sleep in both Diag (preserving 50->7 offSince) and SignalHub
+        {
+            const h = {};
+            let powerCb = null;
+            let sentCalls = 0;
+            const fakeSig = {
+                watch(iface, inst, map) {
+                    if (iface.indexOf('VehicleCondition') >= 0) Object.assign(h, map);
+                    if (iface.indexOf('Lifecycle') >= 0) powerCb = map.powerStateDetailed;
+                    return Promise.resolve({ stop() {} });
+                },
+                proxy() { return Promise.resolve({}); },
+                call() { sentCalls++; return Promise.resolve({ errorCode: 'NO_ERROR' }); },
+                on() { return Promise.resolve(); },
+                onAvailable() { return Promise.resolve(); },
+            };
+            const realNow = Date.now;
+            let now = 2000000;
+            Date.now = () => now;
+            try {
+                const d = new Diag(fakeSig, { info() {}, warn() {}, error() {} });
+                await d.init();
+                h.VehicleCondition({ statusConditionVehicle: 7 });
+                powerCb(50);
+                now += 61000;
+                assert.strictEqual(await d.send(0x12, [0x22, 0x00, 0x01]), 'NO_ERROR', '50 with ignition 7 stays awake');
+                powerCb(7);
+                assert.strictEqual(await d.send(0x12, [0x22, 0x00, 0x01]), 'PARKED_HELD', '50->7 holds immediately (offSince preserved)');
+                powerCb('POWERDOWN_MODE_USER_OFF');
+                assert.strictEqual(await d.send(0x12, [0x22, 0x00, 0x01]), 'PARKED_HELD');
+                powerCb(9);
+                assert.strictEqual(await d.send(0x12, [0x22, 0x00, 0x01]), 'PARKED_HELD');
+                powerCb(99);
+                assert.strictEqual(await d.send(0x12, [0x22, 0x00, 0x01]), 'NO_ERROR', '99 recovers diagnostics');
+                assert.strictEqual(sentCalls, 2);
+            } finally { Date.now = realNow; }
+
+            const shHandlers = {};
+            const sh = new SignalHub({
+                signals: {
+                    watch(iface, inst, map) {
+                        if (iface.indexOf('Lifecycle') >= 0) shHandlers.power = map.powerStateDetailed;
+                        if (iface.indexOf('FES') >= 0) shHandlers.fes = map.statusFESVehicleDynamicSwitchHMI;
+                        if (iface.indexOf('KombiIF') >= 0) {
+                            shHandlers.bcA = map.statusBordcomputerElectricData;
+                            shHandlers.bcB = map.statusConsumptionAverageElectricVehicle;
+                        }
+                        return Promise.resolve({ stop() {} });
+                    },
+                },
+                log: { info() {}, warn() {}, error() {} },
+            });
+            sh.live.carLocked = false;
+            sh.live.speedKmh = 12;
+            sh.start();
+            const seq = [];
+            [99, 50, 7, 'POWERDOWN_MODE_USER_OFF', 99, 9].forEach((v) => {
+                shHandlers.power(v);
+                seq.push(sh.isSleeping());
+            });
+            assert.deepStrictEqual(seq, [false, false, true, true, false, true], 'SignalHub 7 and POWERDOWN_MODE_USER_OFF must both sleep');
+
+            // P1-2: Exact BMW 12218 FES 4->11->15->17->20->4->23 mapping & revocation
+            const modes = [];
+            const brackets = [];
+            [4, 11, 15, 17, 20, 4, 23].forEach((code) => {
+                shHandlers.fes({ actualValueModeDrivingExperience: code });
+                modes.push(sh.live.driveMode);
+                brackets.push(sh.live.mSportBracketActive);
+            });
+            assert.deepStrictEqual(modes, ['comfort', 'offroad', 'sport', 'comfort', 'comfort', 'comfort', 'sport']);
+            assert.deepStrictEqual(brackets, [false, false, false, false, false, false, true]);
+            assert.strictEqual(driveModeOf('OFFROAD_ICE'), 'offroad');
+            shHandlers.fes({ actualValueModeDrivingExperience: 'OFFROAD_ICE' });
+            assert.strictEqual(sh.live.driveMode, 'offroad');
+            assert.strictEqual(sh.live.mSportBracketActive, false);
+
+            // P2-2: BMW 12218 double-underscore EV units + independent A/B KombiIF EV average channels
+            assert.strictEqual(decodeCarUnits({ unitOfMeasurementConsumptionElectric: 'KWH__S__100KM' }).evEffUnit, 'kwh_100km');
+            assert.strictEqual(decodeCarUnits({ unitOfMeasurementConsumptionElectric: 'MI__S__KWH' }).evEffUnit, 'mi_kwh');
+            assert.strictEqual(decodeCarUnits({ unitOfMeasurementConsumptionElectric: 'KM__S__KWH' }).evEffUnit, 'km_kwh');
+            assert.strictEqual(decodeCarUnits({ unitOfMeasurementConsumptionElectric: 'WH__S__KM' }).evEffUnit, 'wh_km');
+            assert.strictEqual(decodeCarUnits({ unitOfMeasurementConsumptionElectric: 'WH__S__MI' }).evEffUnit, 'wh_mi');
+            assert.strictEqual(decodeCarUnits({ unitOfMeasurementConsumptionElectric: 'KWH_PER_100MI' }).evEffUnit, 'kwh_100mi');
+            shHandlers.bcA({ consumptionAverageElectricBC1: 200, statusUnitOfMeasurementConsumptionElectricBC: 1, commaPositionValueBC: 1 });
+            assert(Math.abs(sh.live.bcEvKmPerKwh - 5) < 0.01);
+            shHandlers.bcB({ consumptionAverageElectricVehicleBC1: 4095, unitOfMeasurementConsumptionElectricVehicleBC: 1 });
+            assert(Math.abs(sh.live.bcEvKmPerKwh - 5) < 0.01, 'invalid B must NOT wipe valid A');
+            shHandlers.bcA({ consumptionAverageElectricBC1: 0, statusUnitOfMeasurementConsumptionElectricBC: 1, commaPositionValueBC: 1 });
+            assert.strictEqual(sh.live.bcEvKmPerKwh, undefined, 'A=0 clears A when B is also invalid');
+            shHandlers.bcB({ consumptionAverageElectricVehicleBC1: 250, unitOfMeasurementConsumptionElectricVehicleBC: 1 });
+            assert(Math.abs(sh.live.bcEvKmPerKwh - 4) < 0.01);
+            shHandlers.bcA({ consumptionAverageElectricBC1: 4095, statusUnitOfMeasurementConsumptionElectricBC: 1, commaPositionValueBC: 1 });
+            assert(Math.abs(sh.live.bcEvKmPerKwh - 4) < 0.01, 'invalid A must NOT wipe valid B');
+            sh.stop();
+        }
+
+        // P1-4, P1-5, P2-1, P2-4
+        {
+            const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-t063-woc-'));
+            const statusPath = path.join(tmp, 'status.json');
+            const ctlPath = process.platform === 'win32'
+                ? ('\\\\.\\pipe\\cockpit-t063-' + process.pid + '-' + Date.now())
+                : path.join(tmp, 'ctl.sock');
+            const conns = [];
+            const srv = net.createServer((c) => {
+                let buf = '';
+                c.on('data', (d) => { buf += d.toString('utf8'); });
+                c.on('end', () => { if (buf.trim()) conns.push(buf.trim().split('\n').map((l) => JSON.parse(l))); });
+            });
+            await new Promise((res) => srv.listen(ctlPath, res));
+            try {
+                const r = new OverlayRenderer({ log: { info() {}, warn() {}, error() {}, debug() {} }, wazeStatusPath: statusPath, wazeCtlPath: ctlPath });
+                r.isBench = true;
+                const mkM = () => ({
+                    units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+                    profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+                    efficiency: {},
+                    telemetry: { speedKmh: 30, rpm: 1500, hudNav: { routeActive: true, wocHudShowing: true, show: { kind: 'turn', dir: 'RIGHT', dist: '350', unit: 'm', road: 'Test Rd' }, eta: { text: '18:38', remainSec: 360, remainMeters: 3200 } } },
+                });
+                fs.writeFileSync(statusPath, JSON.stringify({ state: 'showing', target: 'map', hud: 1, hud_state: 'showing', hud_width_pct: 40, hud_x: 0, hud_y: 0, hud_keep_shown: 0, hud_filter: 'off' }));
+                r.render(mkM(), { enabled: false }, 1000);
+                r.render(mkM(), { enabled: true, displayTarget: 'cluster' }, 5000);
+                r.render(mkM(), { enabled: true, displayTarget: 'both', hudNavMode: 'own_nav_minimap' }, 9000);
+                await new Promise((res) => setTimeout(res, 50));
+                assert.strictEqual(conns.length, 0, 'unmanaged cold start must NEVER turn off external WOC HUD');
+
+                fs.writeFileSync(statusPath, JSON.stringify({ state: 'showing', target: 'map', hud: 0, hud_state: 'off', hud_width_pct: 0, hud_x: 0, hud_y: 0, hud_keep_shown: 0, hud_filter: 'off' }));
+                for (let k = 0; k < 5; k++) {
+                    r.render(mkM(), { enabled: true, displayTarget: 'both', hudNavMode: 'map_projection', hudMapMode: 'always', hudMapSize: 'standard', hudMapPureFilter: true }, 13000 + k * 3500);
+                    await new Promise((res) => setTimeout(res, 25));
+                }
+                assert.strictEqual(conns.length, 2, 'unconfirmed ON+filter must stop after 2 bounded attempts');
+                assert.strictEqual(conns[0].length, 2, 'hud + hud_filter must share ONE ctl.sock connection');
+                assert.strictEqual(conns[0][0].cmd, 'hud');
+                assert.strictEqual(conns[0][1].cmd, 'hud_filter');
+
+                const mEta = mkM();
+                const cfgEta = { enabled: true, displayTarget: 'both', hudNavMode: 'map_projection', hudMapMode: 'always', hudMapNavOverlay: true, hudShowVitals: false, hudHeadway: 'off', hudShowRoad: true, hudShowTurn: true };
+                r.render(mEta, cfgEta, 40000);
+                const snap1 = Buffer.from(r.layers.hud_nav.cv.d);
+                r.renderHudNavFast(mEta.telemetry.hudNav, cfgEta);
+                const snap2 = Buffer.from(r.layers.hud_nav.cv.d);
+                assert.strictEqual(snap1.equals(snap2), true, 'renderHudNavFast must NOT erase top ETA');
+
+                const bA = Buffer.alloc(536 * 520 * 4);
+                const bB = Buffer.alloc(536 * 520 * 4);
+                for (let i = 0; i < 512; i++) {
+                    const yy = (i >> 4) * 5;
+                    const xx = (i & 15) * 20;
+                    bB[(yy * 536 + xx) * 4] = 255;
+                }
+                const t0 = Date.now();
+                assert.strictEqual(diffDirtyRects(bA, bB, 536, 520, 16), null, 'fragmented >64 rects must early-out to whole frame');
+                assert(Date.now() - t0 < 50, 'early-out must be fast (<50ms)');
+
+                r.cr = { preload: true, set() {}, pixels() { return false; }, drop() {} };
+                r.ready = true;
+                r.layers.right_widget = { ref: 99, visible: true, rect: { x: 0, y: 0, w: 4, h: 4 }, cv: { d: new Uint8Array(64) }, prevBuf: null };
+                r._uploadRect('right_widget', { x: 0, y: 0, w: 4, h: 4 });
+                assert.strictEqual(r.layers.right_widget.prevBuf, null, '_uploadRect must NOT latch prevBuf when first pixels() returns false');
+                r._syncPanelPreload(true, 1000);
+                assert.strictEqual(r._panelPreloadActive, true);
+                r._syncPanelPreload(true, 16001);
+                assert.strictEqual(r._panelPreloadActive, false, 'preload expires after 15s');
+                r._syncPanelPreload(true, 16251);
+                assert.strictEqual(r._panelPreloadActive, false, 'continuous yield must NOT re-enable preload after expiry');
+                r._syncPanelPreload(false, 17000);
+                r._syncPanelPreload(true, 18000);
+                assert.strictEqual(r._panelPreloadActive, true, 'new yield after ending re-enables preload');
+
+                r.cr = null;
+                r.hostModeActive = 'fullview_dials';
+                r.render(Object.assign(mkM(), {
+                    telemetry: { speedKmh: 20, rpm: 1200, cabinTempC: 22, hvacMode: 'ac' },
+                }), {
+                    enabled: true, displayTarget: 'cluster', mapHostMode: 'fullview_dials',
+                    clusterSpeedOverlay: 'off', widgetMedia: false, widgetTrip: false, widgetTpms: false,
+                    cornerLeftDisplay: 'off', cornerRightDisplay: 'off', hvSocGauge: false,
+                    cabinTempDisplay: true, clusterTurnCard: false, clusterEtaPill: false, amapLaneOutput: 'off',
+                }, 45000);
+                assert.strictEqual(r.lastSummary.fullviewAnchorActive, true, 'cabin_temp outside host rect must keep fullview_anchor active');
+                r.close();
+            } finally {
+                await new Promise((res) => srv.close(() => res()));
+                fs.rmSync(tmp, { recursive: true, force: true });
+            }
+        }
+
+        // P2-3: DriverProfileStore restores/clears bcLastPage + resetBcProfileAnchor re-anchors bcBase
+        {
+            const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-t063-prof-'));
+            try {
+                const appSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+                const settingsObj = { schema: appSpec.settings, values: { bcDefaultPage: 'last', bcLastPage: 'trip', widgetMedia: true, widgetTrip: true, widgetTpms: true } };
+                const store = new DriverProfileStore({ settings: settingsObj, dataDir: tmp, log: { info() {}, warn() {}, error() {} } });
+                store._applyValuesToSettings({ bcDefaultPage: 'last', bcLastPage: 'tpms', widgetMedia: true, widgetTrip: true, widgetTpms: true }, true);
+                assert.strictEqual(settingsObj.values.bcLastPage, 'tpms', 'saved bcLastPage must restore on profile switch');
+                store._applyValuesToSettings({ bcDefaultPage: 'last', widgetMedia: true, widgetTrip: true, widgetTpms: true }, true);
+                assert.strictEqual(settingsObj.values.bcLastPage, undefined, 'old profile without bcLastPage must NOT inherit previous driver page');
+
+                const rBc = new OverlayRenderer({ allowPanel: true, log: { info() {}, warn() {}, error() {} } });
+                rBc.resetBcProfileAnchor();
+                rBc.render({
+                    units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+                    profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+                    efficiency: {},
+                    telemetry: { speedKmh: 20, rpm: 1200, media: { bcStep: 5 } },
+                }, { enabled: true, displayTarget: 'cluster', bcDefaultPage: 'last', bcLastPage: 'tpms', widgetMedia: true, widgetTrip: true, widgetTpms: true }, 1000);
+                assert.strictEqual(rBc.lastSummary.rightWidgetPage, 'tpms', 're-anchored bcStep=5 must land directly on switched driver tpms page');
+                rBc.close();
+            } finally {
+                fs.rmSync(tmp, { recursive: true, force: true });
+            }
+        }
+    });
+
+    await test('C053-T064: WOC saved-mode cold start, partial-confirm teardown & OAP memory sub ID cleanup', async () => {
+        const vm = require('vm');
+        const net = require('net');
+        const { OverlayRenderer } = require(path.join(APP_DIR, 'overlay_renderer'));
+
+        // 1. WOC HUD saved map_projection cold start + partial-confirm teardown + old WOC compat + sleep guard
+        {
+            const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-t064-woc-'));
+            const statusPath = path.join(tmp, 'status.json');
+            const ctlPath = process.platform === 'win32'
+                ? ('\\\\.\\pipe\\cockpit-t064-' + process.pid + '-' + Date.now())
+                : path.join(tmp, 'ctl.sock');
+            const conns = [];
+            const waitConns = async (want, timeoutMs) => {
+                const deadline = Date.now() + (timeoutMs || 500);
+                while (conns.length < want && Date.now() < deadline) {
+                    await new Promise((res) => setTimeout(res, 10));
+                }
+            };
+            const srv = net.createServer((c) => {
+                let buf = '';
+                c.on('data', (d) => { buf += d.toString('utf8'); });
+                c.on('end', () => { if (buf.trim()) conns.push(buf.trim().split('\n').map((l) => JSON.parse(l))); });
+            });
+            await new Promise((res) => srv.listen(ctlPath, res));
+            try {
+                const mkM = (extra) => ({
+                    units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+                    profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+                    efficiency: {},
+                    telemetry: Object.assign({ speedKmh: 30, rpm: 1500 }, extra || {}),
+                });
+                const r = new OverlayRenderer({ log: { info() {}, warn() {}, error() {}, debug() {} }, wazeStatusPath: statusPath, wazeCtlPath: ctlPath });
+                r.isBench = true;
+
+                // Cold start with saved map_projection while disabled or cluster-only must NOT touch external WOC HUD/filter
+                fs.writeFileSync(statusPath, JSON.stringify({ state: 'showing', target: 'map', hud: 1, hud_state: 'showing', hud_width_pct: 40, hud_x: 0, hud_y: 0, hud_keep_shown: 0, hud_filter: 'pure' }));
+                r.render(mkM(), { enabled: false, hudNavMode: 'map_projection', hudMapMode: 'always', hudMapPureFilter: true }, 1000);
+                r.render(mkM(), { enabled: true, displayTarget: 'cluster', hudNavMode: 'map_projection', hudMapMode: 'always', hudMapPureFilter: true }, 5000);
+                await new Promise((res) => setTimeout(res, 60));
+                assert.strictEqual(conns.length, 0, 'saved map_projection with enabled=false or cluster-only must send 0 commands on cold start');
+                assert.strictEqual(r._wocHudOwned, false);
+
+                // Own session: enable ON + pure -> confirmed -> exit -> partial confirm (hud=0, filter still pure) -> retries filter off -> caps at 2
+                fs.writeFileSync(statusPath, JSON.stringify({ state: 'showing', target: 'map', hud: 0, hud_state: 'off', hud_width_pct: 0, hud_x: 0, hud_y: 0, hud_keep_shown: 0, hud_filter: 'off' }));
+                r.render(mkM(), { enabled: true, displayTarget: 'both', hudNavMode: 'map_projection', hudMapMode: 'always', hudMapSize: 'standard', hudMapPureFilter: true }, 10000);
+                await waitConns(1);
+                assert.strictEqual(conns.length, 1);
+                assert.strictEqual(conns[0].length, 2, 'ON + pure share 1 connection');
+                assert.strictEqual(r._wocHudOwned, true);
+
+                // Confirm ON + pure at t=11000
+                fs.writeFileSync(statusPath, JSON.stringify({ state: 'showing', target: 'map', hud: 1, hud_state: 'showing', hud_width_pct: 36, hud_x: 19, hud_y: 23, hud_keep_shown: 0, hud_filter: 'pure' }));
+                r.render(mkM(), { enabled: true, displayTarget: 'both', hudNavMode: 'map_projection', hudMapMode: 'always', hudMapSize: 'standard', hudMapPureFilter: true }, 11000);
+
+                // Exit at t=14000 -> sends hud=0 + hud_filter=off
+                r.render(mkM(), { enabled: true, displayTarget: 'both', hudNavMode: 'own_nav_minimap', hudMapMode: 'always', hudMapPureFilter: true }, 14000);
+                await waitConns(2);
+                assert.strictEqual(conns.length, 2);
+                assert.deepStrictEqual(conns[1].map((c) => c.cmd), ['hud', 'hud_filter']);
+                assert.strictEqual(conns[1][0].on, '0');
+                assert.strictEqual(conns[1][1].mode, 'off');
+
+                // Partial confirm at t=14500: hud=0 confirmed, hud_filter still pure -> must KEEP ownership during 3s throttle
+                fs.writeFileSync(statusPath, JSON.stringify({ state: 'showing', target: 'map', hud: 0, hud_state: 'off', hud_width_pct: 36, hud_x: 19, hud_y: 23, hud_keep_shown: 0, hud_filter: 'pure' }));
+                r.render(mkM(), { enabled: true, displayTarget: 'both', hudNavMode: 'own_nav_minimap' }, 14500);
+                await new Promise((res) => setTimeout(res, 60));
+                assert.strictEqual(conns.length, 2, 'throttled within 3s');
+                assert.strictEqual(r._wocHudOwned, true, 'must keep ownership until filter off confirms or exhausts');
+
+                // At t=17500: must resend ONLY hud_filter=off (2nd attempt), NOT hud=0
+                r.render(mkM(), { enabled: true, displayTarget: 'both', hudNavMode: 'own_nav_minimap' }, 17500);
+                await waitConns(3);
+                assert.strictEqual(conns.length, 3, 'must retry hud_filter=off after 3s');
+                assert.deepStrictEqual(conns[2], [{ cmd: 'hud_filter', mode: 'off' }]);
+
+                // At t=20500: still pure -> exhausted 2 attempts -> 0 further sends & release ownership
+                r.render(mkM(), { enabled: true, displayTarget: 'both', hudNavMode: 'own_nav_minimap' }, 20500);
+                await new Promise((res) => setTimeout(res, 60));
+                assert.strictEqual(conns.length, 3, 'must stop retrying filter off after 2 attempts');
+                assert.strictEqual(r._wocHudOwned, false, 'ownership released once hud confirmed and filter exhausted');
+
+                // Older WOC without hud_filter field: releases ownership as soon as hud=0 confirms, and sleep sends 0
+                fs.writeFileSync(statusPath, JSON.stringify({ state: 'showing', target: 'map', hud: 0, hud_state: 'off', hud_width_pct: 0, hud_x: 0, hud_y: 0, hud_keep_shown: 0 }));
+                r.render(mkM(), { enabled: true, displayTarget: 'both', hudNavMode: 'map_projection', hudMapMode: 'always', hudMapSize: 'standard', hudMapPureFilter: true }, 24000);
+                await waitConns(4);
+                assert.strictEqual(conns.length, 4);
+                assert.strictEqual(r._wocHudOwned, true);
+                r.render(mkM({ carLocked: true }), { enabled: true, displayTarget: 'both', hudNavMode: 'own_nav_minimap' }, 28000);
+                await new Promise((res) => setTimeout(res, 60));
+                assert.strictEqual(conns.length, 4, 'sleeping must send 0 commands');
+                r.render(mkM(), { enabled: true, displayTarget: 'both', hudNavMode: 'own_nav_minimap' }, 32000);
+                await new Promise((res) => setTimeout(res, 60));
+                assert.strictEqual(r._wocHudOwned, false, 'older WOC without hud_filter releases immediately when hud=0');
+                r.close();
+            } finally {
+                await new Promise((res) => srv.close(() => res()));
+                fs.rmSync(tmp, { recursive: true, force: true });
+            }
+        }
+
+        // 2. Real main.js normalizeMemoryLevel + bindMemoryLevelListener: ID 17, ID 0, late ID 23, async reject, late event, object sub
+        {
+            const mainSrc = fs.readFileSync(path.join(APP_DIR, 'main.js'), 'utf8');
+            const startIdx = mainSrc.indexOf('function normalizeMemoryLevel(');
+            const endIdx = mainSrc.indexOf('function buildPreviewTpms(');
+            assert(startIdx > 0 && endIdx > startIdx, 'main.js must contain top-level bindMemoryLevelListener');
+            const sandbox = { process, Date, Promise, Math, String, isFinite };
+            vm.runInNewContext(mainSrc.slice(startIdx, endIdx), sandbox);
+            assert.strictEqual(typeof sandbox.bindMemoryLevelListener, 'function');
+
+            const unhandled = [];
+            const onUnhandled = (err) => unhandled.push(err);
+            process.on('unhandledRejection', onUnhandled);
+            try {
+                // Case A: numeric ID 17, LOW + OUT within 10s, cleanup passes 17 (not fn), late OUT ignored
+                let cbA = null;
+                const unsubA = [];
+                let shedsA = 0, flushesA = 0, logsA = 0;
+                const evA = {
+                    subscribe(cb) { cbA = cb; return Promise.resolve(17); },
+                    unsubscribe(id) {
+                        unsubA.push(id);
+                        if (typeof id !== 'number') return Promise.reject(new Error('expected id'));
+                        return Promise.resolve();
+                    },
+                };
+                const lA = sandbox.bindMemoryLevelListener(
+                    { app: { oapControllerListener: { oapControllerSomeipProxy: { memoryLevelChanged: evA } } } },
+                    {
+                        log: { warn() { logsA++; } },
+                        renderer: { shedInactiveCaches() { shedsA++; return 1; } },
+                        hub: { mediaTracker: { shedInactiveCaches() { return 0; } } },
+                        diagRecorder: { active: true, recordEvent() {}, flush() { flushesA++; } },
+                    }
+                );
+                await new Promise((res) => setTimeout(res, 20));
+                cbA({ memory: 1 });
+                cbA({ memory: { name: 'MEMORY_OUT' } });
+                assert.strictEqual(shedsA, 1, 'LOW + OUT within 10s sheds once');
+                assert.strictEqual(flushesA, 1, 'OUT flushes once');
+                assert.strictEqual(logsA, 2, 'LOW + OUT both logged');
+                lA.cleanup();
+                await new Promise((res) => setTimeout(res, 20));
+                assert.deepStrictEqual(unsubA, [17], 'cleanup must pass numeric subscriptionId 17');
+                cbA({ memory: 2 });
+                assert.strictEqual(flushesA, 1, 'late callback after cleanup must not flush');
+                assert.strictEqual(logsA, 2, 'late callback after cleanup must not log');
+
+                // Case B: falsy numeric ID 0
+                const unsubB = [];
+                const evB = {
+                    subscribe() { return Promise.resolve(0); },
+                    unsubscribe(id) { unsubB.push(id); return Promise.resolve(); },
+                };
+                const lB = sandbox.bindMemoryLevelListener(
+                    { app: { _oapControllerListener: { oapControllerSomeipProxy: { memoryLevelChanged: evB } } } },
+                    { log: { warn() {} } }
+                );
+                await new Promise((res) => setTimeout(res, 20));
+                lB.cleanup();
+                await new Promise((res) => setTimeout(res, 20));
+                assert.deepStrictEqual(unsubB, [0], 'cleanup must unsubscribe falsy numeric ID 0');
+
+                // Case C: late resolve with ID 23 after cleanup + async rejection from unsubscribe
+                let resolveC = null;
+                const unsubC = [];
+                const evC = {
+                    subscribe() { return new Promise((r) => { resolveC = r; }); },
+                    unsubscribe(id) { unsubC.push(id); return Promise.reject(new Error('rejected-unsub')); },
+                };
+                const lC = sandbox.bindMemoryLevelListener(
+                    { app: { oapControllerListener: { oapControllerSomeipProxy: { memoryLevelChanged: evC } } } },
+                    { log: { warn() {} } }
+                );
+                lC.cleanup();
+                resolveC(23);
+                await new Promise((res) => setTimeout(res, 30));
+                assert.deepStrictEqual(unsubC, [23], 'late-resolving subscribe must unsubscribe ID 23 on captured eventObj');
+
+                // Case D: object subscription with shutdown() must NOT also call eventObj.unsubscribe
+                let shutdownCalls = 0;
+                const unsubD = [];
+                const evD = {
+                    subscribe() { return Promise.resolve({ shutdown() { shutdownCalls++; return Promise.reject(new Error('shut-err')); } }); },
+                    unsubscribe(x) { unsubD.push(x); },
+                };
+                const lD = sandbox.bindMemoryLevelListener(
+                    { app: { oapControllerListener: { oapControllerSomeipProxy: { memoryLevelChanged: evD } } } },
+                    { log: { warn() {} } }
+                );
+                await new Promise((res) => setTimeout(res, 20));
+                lD.cleanup();
+                await new Promise((res) => setTimeout(res, 30));
+                assert.strictEqual(shutdownCalls, 1, 'object subscription shutdown called once');
+                assert.strictEqual(unsubD.length, 0, 'object subscription must NOT also call eventObj.unsubscribe');
+
+                assert.strictEqual(unhandled.length, 0, 'unsubscribe rejections must never cause unhandledRejection');
+            } finally {
+                process.removeListener('unhandledRejection', onUnhandled);
+            }
+        }
+    });
+
+    await test('C056-BatchA-M1-Static: GLSL ES 1.00 reserved words & cr.animate property whitelist', async () => {
+        const reserved = new Set([
+            'active', 'input', 'output', 'filter', 'sizeof', 'half', 'fixed', 'common', 'partition',
+            'asm', 'class', 'union', 'enum', 'typedef', 'template', 'this', 'packed', 'goto',
+            'switch', 'default', 'inline', 'noinline', 'volatile', 'public', 'static', 'extern',
+            'external', 'interface', 'long', 'short', 'double', 'unsigned', 'superp',
+            'hvec2', 'hvec3', 'hvec4', 'dvec2', 'dvec3', 'dvec4', 'fvec2', 'fvec3', 'fvec4',
+            'sampler3DRect', 'cast', 'namespace', 'using',
+        ]);
+        const ovSrc = fs.readFileSync(path.join(APP_DIR, 'overlay_renderer.js'), 'utf8');
+        const shaderRe = /const\s+([A-Z0-9_]+_FS)\s*=\s*\[([\s\S]*?)\]\.join\('\\n'\);/g;
+        let sm;
+        let shaderCount = 0;
+        while ((sm = shaderRe.exec(ovSrc)) !== null) {
+            shaderCount++;
+            const name = sm[1];
+            const lines = [];
+            const litRe = /'([^']*)'/g;
+            let lm;
+            while ((lm = litRe.exec(sm[2])) !== null) lines.push(lm[1]);
+            const glsl = lines.join('\n')
+                .replace(/\/\*[\s\S]*?\*\//g, ' ')
+                .replace(/\/\/[^\n]*/g, ' ');
+            const tokens = glsl.match(/\b[A-Za-z_][A-Za-z0-9_]*\b/g) || [];
+            for (let i = 0; i < tokens.length; i++) {
+                assert.strictEqual(reserved.has(tokens[i]), false,
+                    'GLSL ES 1.00 reserved word "' + tokens[i] + '" found in ' + name);
+            }
+        }
+        assert.ok(shaderCount >= 2, 'expected at least 2 GLSL shaders in overlay_renderer.js');
+        assert.strictEqual(/BC_DOTS_FS/.test(ovSrc), false, 'BC_DOTS_FS must be removed');
+
+        const validProps = new Set(['rotate', 'translate', 'scale', 'uniform', 'value']);
+        const appFiles = fs.readdirSync(APP_DIR).filter((f) => f.endsWith('.js'));
+        for (let i = 0; i < appFiles.length; i++) {
+            const src = fs.readFileSync(path.join(APP_DIR, appFiles[i]), 'utf8');
+            const animRe = /\.animate\s*\([^)]*?property\s*:\s*['"]([^'"]+)['"]/g;
+            let am;
+            while ((am = animRe.exec(src)) !== null) {
+                assert.ok(validProps.has(am[1]),
+                    'invalid cr.animate property "' + am[1] + '" in ' + appFiles[i]);
+            }
+        }
+    });
+
+    await test('C056-BatchA-M1-Runtime: refused failover, renderMediaFast skipProgBar, right_widget forceWhole & blocked coalescing', async () => {
+        const { EventEmitter } = require('events');
+        const { OverlayRenderer } = require(path.join(APP_DIR, 'overlay_renderer'));
+        const fakeCr = new EventEmitter();
+        let nextRef = 1;
+        const pixelCalls = [];
+        const setCalls = [];
+        const dropCalls = [];
+        fakeCr.ready = true;
+        fakeCr.connected = true;
+        fakeCr.blocked = false;
+        fakeCr.hostLayers = true;
+        fakeCr.hostMask = true;
+        fakeCr.renderState = true;
+        fakeCr.texts = false;
+        fakeCr.preload = true;
+        fakeCr.layers = new Map();
+        fakeCr.sock = { bufferSize: 0 };
+        fakeCr.connect = () => {};
+        fakeCr.close = () => {};
+        fakeCr.host = () => {};
+        fakeCr.unhost = () => {};
+        fakeCr.image = (opts) => { const ref = nextRef++; fakeCr.layers.set(ref, { kind: 'image', opts, have: false }); return ref; };
+        fakeCr.effect = (opts) => { const ref = nextRef++; fakeCr.layers.set(ref, { kind: 'effect', opts }); return ref; };
+        fakeCr.uniform = () => {};
+        fakeCr.animate = () => 1;
+        fakeCr.set = (ref, opts) => { setCalls.push({ ref, opts }); };
+        fakeCr.drop = (ref) => { dropCalls.push(ref); fakeCr.layers.delete(ref); };
+        fakeCr.pixels = (ref, rects, px) => { pixelCalls.push({ ref, rects, len: px.length }); return true; };
+
+        const r = new OverlayRenderer({
+            ClusterRender: function () { return fakeCr; },
+            log: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+        });
+        r.isBench = true;
+        r.connect();
+        fakeCr.emit('ready');
+
+        const mkModel = (bcStep, title) => ({
+            units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+            profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+            efficiency: { fuelLPer100km: 7.5, fuelBarLPer100km: 7.5 },
+            telemetry: {
+                speedKmh: 50, rpm: 1800, stage: 'D', gear: 3, brakeBar: 20, oilTempC: 90, coolantTempC: 90,
+                media: { active: true, playing: true, title: title || 'Song A', artist: 'Artist', totalSec: 200, elapsedSec: 50, remainSec: 150, frac: 0.25, bcStep },
+            },
+        });
+        const baseS = { enabled: true, displayTarget: 'both', mapHostMode: 'fullview_dials', widgetMedia: true, widgetTrip: true, widgetTpms: true, brakeIndicator: 'bar_only' };
+
+        // 1. Initial media render creates GPU prog & brake effects
+        r.render(mkModel(0, 'Song A'), baseS, 10000);
+        const rwMediaRef = r.layers.rw_media.ref;
+        assert.ok(r._mediaProgGpu && r._brakeGpu, 'mediaProg & brake GPU effects must exist');
+
+        // 2. renderMediaFast passes skipProgBar: true when GPU prog is active
+        let seenSkipProg = null;
+        const origPaint = r._paintRightMedia.bind(r);
+        r._paintRightMedia = function (cv, media, ti, x, y, bd, opts) {
+            seenSkipProg = Boolean(opts && opts.skipProgBar);
+            return origPaint(cv, media, ti, x, y, bd, opts);
+        };
+        r.renderMediaFast(mkModel(0, 'Song B').telemetry.media, baseS, 12000);
+        assert.strictEqual(seenSkipProg, true, 'renderMediaFast must pass skipProgBar: true when GPU progress is active');
+        r._paintRightMedia = origPaint;
+
+        // 3. refused on progRef fails over ONLY mediaProg, leaving brakeGpu alive
+        const progRef = r._mediaProgGpu.ref;
+        const brakeRef = r._brakeGpu.ref;
+        fakeCr.emit('refused', 'set', progRef, 'bad_uniform');
+        assert.strictEqual(r._mediaProgGpuFailed, true, 'refused must disable mediaProgGpu');
+        assert.strictEqual(r._mediaProgGpu, null, 'refused must drop mediaProgGpu');
+        assert.strictEqual(r._brakeGpuFailed, false, 'refused on mediaProg must NOT disable brakeGpu');
+        assert.ok(dropCalls.indexOf(progRef) >= 0, 'progRef must be dropped on refused');
+        fakeCr.emit('refused', 'set', brakeRef, 'bad_brake');
+        assert.strictEqual(r._brakeGpuFailed, true, 'refused must disable brakeGpu');
+        assert.strictEqual(r._brakeGpu, null, 'refused must drop brakeGpu');
+
+        // 4. First page switch media -> trip uploads rw_trip once, byte-exact with shared canvas
+        pixelCalls.length = 0;
+        r.render(mkModel(1, 'Song B'), baseS, 11000);
+        const rwTripRef = r.layers.rw_trip.ref;
+        const rwTripCalls = pixelCalls.filter((c) => c.ref === rwTripRef);
+        assert.strictEqual(rwTripCalls.length, 1, 'trip first paint must upload once');
+        assert.strictEqual(r._rwDeliveredPage, 'trip');
+        assert.ok(r.layers.rw_trip.prevBuf && r.layers.rw_trip.prevBuf.equals(Buffer.from(r.layers.rw_trip.cv.d.buffer, r.layers.rw_trip.cv.d.byteOffset, r.layers.rw_trip.cv.d.length)), 'prevBuf must match canvas byte-for-byte after trip switch');
+
+        // 5. Under cr.blocked=true: rapid trip -> tpms -> media (new song) must coalesce before drawing (0 intermediate uploads)
+        fakeCr.blocked = true;
+        pixelCalls.length = 0;
+        r.render(mkModel(2, 'Song B'), baseS, 11200); // tpms
+        r.render(mkModel(4, 'Song C'), baseS, 11300); // media (new song)
+        const rwBlockedCalls = pixelCalls.filter((c) => c.ref === rwMediaRef || c.ref === rwTripRef);
+        assert.strictEqual(rwBlockedCalls.length, 0, 'blocked intermediate page switches must NOT upload frames');
+        assert.strictEqual(r._rwBlockedPending, true);
+        assert.strictEqual(r._rwTargetPage, 'media');
+        assert.strictEqual(r._rwDeliveredPage, 'trip');
+        // Stale renderMediaFast while blockedPending must return false
+        assert.strictEqual(r.renderMediaFast(mkModel(4, 'Song C').telemetry.media, baseS, 11350), false);
+
+        // Unblock -> delivers ONLY latest media page once, byte-exact with canvas
+        fakeCr.blocked = false;
+        r.render(mkModel(4, 'Song C'), baseS, 11500);
+        const rwUnblockedCalls = pixelCalls.filter((c) => c.ref === rwMediaRef);
+        assert.strictEqual(rwUnblockedCalls.length, 1, 'unblock must deliver only final coalesced page');
+        assert.strictEqual(r._rwDeliveredPage, 'media');
+        assert.strictEqual(r._rwBlockedPending, false);
+        assert.ok(r.layers.rw_media.prevBuf && r.layers.rw_media.prevBuf.equals(Buffer.from(r.layers.rw_media.cv.d.buffer, r.layers.rw_media.cv.d.byteOffset, r.layers.rw_media.cv.d.length)), 'prevBuf must match canvas byte-for-byte after unblock delivery');
+
+        // 6. Under cr.blocked=true: media -> trip -> off must immediately hide rw_media with priority
+        fakeCr.blocked = true;
+        setCalls.length = 0;
+        pixelCalls.length = 0;
+        r.render(mkModel(5, 'Song C'), baseS, 12000); // trip (coalesced)
+        r.render(mkModel(7, 'Song C'), baseS, 12100); // off (priority hide)
+        assert.strictEqual(r._rwBlockedPending, false, 'off must clear blockedPending');
+        assert.strictEqual(r._rwTargetPage, 'off');
+        assert.ok(setCalls.some((s) => s.ref === rwMediaRef && s.opts && s.opts.visible === false), 'off must hide rw_media immediately even while blocked');
+        assert.strictEqual(pixelCalls.filter((c) => c.ref === rwTripRef).length, 0, 'off must not upload stale trip frame');
+        r.close();
+    });
+
+    await test('C056-BatchA-M2-Media: streaming totalSec drift suppression, authoritative lock identity & true channel-completion empty lock', async () => {
+        const { MediaTracker } = require(path.join(APP_DIR, 'media_tracker'));
+
+        // 1. Streaming synced growth (elapsed 10->30, total 120->140) must NOT trigger _scheduleCoverRefetch
+        const mt1 = new MediaTracker();
+        let schedCount = 0;
+        const origSched = mt1._scheduleCoverRefetch.bind(mt1);
+        mt1._scheduleCoverRefetch = function (o) { schedCount++; return origSched(o); };
+        mt1.feedHmiMetadata({ firstLineText: 'Podcast A', secondLineText: 'Host A', trackId: 42 }, 1000);
+        const baseSched = schedCount;
+        mt1.feedHmiProgress({ elapsed: 10, total: 120, hasProgress: true }, 2000);
+        for (let i = 1; i <= 10; i++) {
+            mt1.feedHmiProgress({ elapsed: 10 + i * 2, total: 120 + i * 2, hasProgress: true }, 2000 + i * 2000);
+        }
+        assert.strictEqual(schedCount, baseSched, 'synced streaming totalSec growth must NOT reschedule cover refetch');
+        assert.strictEqual(mt1.playing, true, 'streaming playback must remain playing=true');
+        assert.ok(mt1.coverQueryStats.streamDriftSuppressed >= 10);
+
+        // Single large totalSec jump (140 -> 240 with dElap=2) MUST still trigger refetch
+        mt1.feedHmiProgress({ elapsed: 32, total: 240, hasProgress: true }, 24000);
+        assert.strictEqual(schedCount, baseSched + 1, 'single large totalSec jump must still trigger refetch');
+
+        // 2. Song A -> Song B with fixed trackId=42 & artist/album (T067 #1) must change authoritative identity & unlock
+        mt1.feedHmiMetadata({ firstLineText: 'Artist X', firstLineType: 'ARTIST', secondLineText: 'Album X', secondLineType: 'ALBUM', trackId: 42 }, 30000);
+        mt1.feedHmiMainMenuMetadata({ firstLineText: 'Artist X', secondLineText: 'Album X', thirdLineText: 'Song A' }, 30010);
+        const idA = mt1._computeAuthoritativeTrackIdentity('');
+        mt1._emptyCoverLock = { identKey: idA, lockedAt: 30020 };
+        assert.strictEqual(mt1._isEmptyCoverLocked(''), true);
+        // Transient trackId 0 (77->0->77 style) must NOT corrupt reliable ID or unlock falsely
+        mt1.feedHmiMetadata({ firstLineText: 'Artist X', firstLineType: 'ARTIST', secondLineText: 'Album X', secondLineType: 'ALBUM', trackId: 0 }, 30100);
+        assert.strictEqual(mt1._lastReliableTrackId, 42, 'invalid trackId 0 must not overwrite reliable trackId 42');
+        // Real track change Song A -> Song B with same trackId 42 MUST unlock & schedule refetch
+        const beforeSongB = schedCount;
+        mt1.feedHmiMainMenuMetadata({ firstLineText: 'Artist X', secondLineText: 'Album X', thirdLineText: 'Song B' }, 31000);
+        const idB = mt1._computeAuthoritativeTrackIdentity('');
+        assert.notStrictEqual(idA, idB, 'Song A -> Song B with same trackId must have distinct authoritative identity');
+        assert.strictEqual(mt1._isEmptyCoverLocked(''), false, 'Song B must unlock empty-cover lock');
+        assert.ok(schedCount > beforeSongB, 'Song B must schedule cover refetch');
+
+        // 3. True channel-completion empty lock: busy-skip / error must NOT lock; genuine 2+ empty stages MUST lock; valid cover unlocks
+        const mt2 = new MediaTracker();
+        let hmiReturnMode = 'err';
+        mt2._hmiSub = {
+            proxy: {
+                getValue: () => {
+                    if (hmiReturnMode === 'err') return Promise.reject(new Error('timeout'));
+                    return Promise.resolve(null);
+                },
+            },
+        };
+        mt2.feedHmiMetadata({ firstLineText: 'Track Z', secondLineText: 'Artist Z', trackId: 99 }, 1000);
+        const cycErr = {
+            id: 1, identKey: mt2._computeAuthoritativeTrackIdentity(''), targetInst: '',
+            gen: mt2._trackGen, epoch: mt2._sourceEpoch,
+            completedEmptyStages: 0, incompleteStages: 0, lastStageOutcome: '',
+            activeQueries: 0, finalFired: false, gotCover: false,
+        };
+        mt2._refetchCycle = cycErr;
+        mt2._queryCoverArtNow('s1_450', '', cycErr);
+        await new Promise((r) => setTimeout(r, 15));
+        cycErr.finalFired = true;
+        mt2._queryCoverArtNow('s4_5000', '', cycErr);
+        await new Promise((r) => setTimeout(r, 15));
+        assert.strictEqual(mt2._isEmptyCoverLocked(''), false, 'error/timeout stages must NOT permanently lock empty cover');
+
+        // Mixed [empty, err, err, empty] MUST NOT lock and MUST clear _refetchDoneKey so post-cooldown retry works
+        hmiReturnMode = 'empty';
+        const cycMixed = {
+            id: 2, identKey: mt2._computeAuthoritativeTrackIdentity(''), targetInst: '',
+            gen: mt2._trackGen, epoch: mt2._sourceEpoch,
+            completedEmptyStages: 0, incompleteStages: 0, lastStageOutcome: '',
+            activeQueries: 0, finalFired: false, gotCover: false,
+        };
+        mt2._refetchCycle = cycMixed;
+        mt2._refetchDoneKey = 'hmi#2';
+        mt2._queryCoverArtNow('s1_450', '', cycMixed);
+        await new Promise((r) => setTimeout(r, 15));
+        hmiReturnMode = 'err';
+        mt2._queryCoverArtNow('s2_1800', '', cycMixed);
+        await new Promise((r) => setTimeout(r, 15));
+        mt2._queryCoverArtNow('s3_3200', '', cycMixed);
+        await new Promise((r) => setTimeout(r, 15));
+        hmiReturnMode = 'empty';
+        cycMixed.finalFired = true;
+        mt2._queryCoverArtNow('s4_5000', '', cycMixed);
+        await new Promise((r) => setTimeout(r, 15));
+        assert.strictEqual(mt2._isEmptyCoverLocked(''), false, 'mixed [empty,err,err,empty] must NOT permanently lock');
+        assert.strictEqual(mt2._refetchDoneKey, '', 'incomplete cycle must clear _refetchDoneKey so post-cooldown retry is allowed');
+
+        // Genuine empty responses across ALL 4 stages (s1..s4) with 0 incomplete stages MUST lock
+        hmiReturnMode = 'empty';
+        const cycEmpty = {
+            id: 3, identKey: mt2._computeAuthoritativeTrackIdentity(''), targetInst: '',
+            gen: mt2._trackGen, epoch: mt2._sourceEpoch,
+            completedEmptyStages: 0, incompleteStages: 0, lastStageOutcome: '',
+            activeQueries: 0, finalFired: false, gotCover: false,
+        };
+        mt2._refetchCycle = cycEmpty;
+        mt2._queryCoverArtNow('s1_450', '', cycEmpty);
+        await new Promise((r) => setTimeout(r, 15));
+        mt2._queryCoverArtNow('s2_1800', '', cycEmpty);
+        await new Promise((r) => setTimeout(r, 15));
+        mt2._queryCoverArtNow('s3_3200', '', cycEmpty);
+        await new Promise((r) => setTimeout(r, 15));
+        cycEmpty.finalFired = true;
+        mt2._queryCoverArtNow('s4_5000', '', cycEmpty);
+        await new Promise((r) => setTimeout(r, 15));
+        assert.strictEqual(mt2._isEmptyCoverLocked(''), true, 'genuine 4-stage empty completions must activate empty-cover lock');
+
+        // Locked track skips refetch and skips empty_retry timer
+        const hitsBefore = mt2.coverQueryStats.emptyLockHits;
+        mt2._scheduleCoverRefetch();
+        assert.strictEqual(mt2.coverQueryStats.emptyLockHits, hitsBefore + 1, 'locked track must skip _scheduleCoverRefetch');
+        mt2.feedHmiCoverArt({ totalSize: 0 }, false, false);
+        assert.strictEqual(mt2._hmiEmptyRefetchTimer, null, 'locked track must not schedule empty_retry timer');
+
+        // Valid cover push immediately unlocks
+        const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRX0AAAAASUVORK5CYII=', 'base64');
+        mt2.feedHmiCoverArt({ coverArt: tinyPng, totalSize: tinyPng.length, offset: 0 }, true, false);
+        assert.strictEqual(mt2._isEmptyCoverLocked(''), false, 'valid cover arrival must immediately clear empty-cover lock');
+        mt1.stop();
+        mt2.stop();
+    });
+
+    await test('C056-BatchB-M3-HUDv2: presets, migration, atomic ctl.sock, 300ms lane hold & 8-lane compact row', async () => {
+        const net = require('net');
+        const { Canvas } = require(path.join(KIT_RT, 'canvas'));
+        const { migrateLaneSettings } = require(path.join(APP_DIR, 'driver_profile'));
+        const { drawCompactWocLaneRow, drawHudNav } = require(path.join(APP_DIR, 'hud_nav_renderer'));
+        const { OverlayRenderer, resolveWocHudPreset, normalizeHudFilterMode } = require(path.join(APP_DIR, 'overlay_renderer'));
+
+        // 1. Settings migration (hudMapSize & hudMapPureFilter)
+        const s1 = { hudMapSize: 'wide', hudMapPureFilter: true };
+        assert.strictEqual(migrateLaneSettings(s1), true);
+        assert.strictEqual(s1.hudMapSize, 'standard');
+        assert.strictEqual(s1.hudMapPureFilter, 'auto');
+        const s2 = { hudMapSize: 'xlarge', hudMapPureFilter: false };
+        assert.strictEqual(migrateLaneSettings(s2), true);
+        assert.strictEqual(s2.hudMapSize, 'standard');
+        assert.strictEqual(s2.hudMapPureFilter, 'off');
+        const s3 = { hudMapSize: 'compact', hudMapPureFilter: 'soft' };
+        assert.strictEqual(migrateLaneSettings(s3), true);
+        assert.strictEqual(s3.hudMapSize, 'compact');
+        assert.strictEqual(s3.hudMapPureFilter, 'auto');
+        assert.strictEqual(normalizeHudFilterMode(undefined), 'auto');
+        assert.strictEqual(normalizeHudFilterMode('pure'), 'pure');
+        assert.strictEqual(normalizeHudFilterMode('off'), 'off');
+
+        // 2. Presets (Standard & Compact x Normal & Compat)
+        const pSC = resolveWocHudPreset('compact', 0, 0, true);
+        assert.strictEqual(pSC.w, 240);
+        assert.strictEqual(pSC.h, 200);
+        assert.strictEqual(pSC.x, 456);
+        assert.strictEqual(pSC.y, 168);
+
+        // 3. Compact 2/6/7/8-lane row + combo arrows in 248x36 and 168x36
+        const mkLanes = (n) => {
+            const arr = [];
+            for (let i = 0; i < n; i++) {
+                arr.push({
+                    follows: i === 1 ? ['STRAIGHT_ON', 'RIGHT'] : (i === 0 ? ['LEFT'] : []),
+                    others: i === 1 ? ['LEFT'] : ['STRAIGHT_ON'],
+                    hi: i === 1,
+                });
+            }
+            return { lanes: arr };
+        };
+        for (const dims of [[248, 36], [168, 36]]) {
+            for (const cnt of [2, 6, 7, 8]) {
+                const cv = new Canvas(dims[0] + 20, dims[1] + 20);
+                const drawn = drawCompactWocLaneRow(cv, mkLanes(cnt), 10, 10, dims[0], dims[1], [255, 255, 255, 255], [100, 120, 140, 220], [56, 180, 255, 255]);
+                assert.strictEqual(drawn, cnt, 'must render all ' + cnt + ' lanes without 6-lane truncation');
+                // Verify underline stays strictly inside [10, 10+dims[1]] (no pixel drawn below y+h)
+                let belowPixels = 0;
+                const yAfter = 10 + dims[1];
+                for (let py = yAfter + 1; py < cv.h; py++) {
+                    for (let px = 0; px < cv.w; px++) {
+                        if (cv.d[(py * cv.w + px) * 4 + 3] > 0) belowPixels++;
+                    }
+                }
+                assert.strictEqual(belowPixels, 0, 'compact lane underline must stay strictly inside [y, y+h]');
+            }
+        }
+        // Standard 268x100 & Compat 288x44 drawHudNav wocMapBar smoke
+        const cvStd = new Canvas(268, 100);
+        drawHudNav(cvStd, { dir: 'RIGHT', dist: '350', unit: 'm', road: '芙蓉西路', exitBadge: '14B' }, { strip: true, wocMapBar: true, wocLanes: mkLanes(7), showTurn: true });
+        const cvCmp = new Canvas(288, 44);
+        drawHudNav(cvCmp, { dir: 'RIGHT', dist: '350', unit: 'm', road: '芙蓉西路' }, { strip: true, wocMapBar: true, wocLanes: mkLanes(6), showTurn: true });
+
+        // 4. Older WOC without hud_w skips hudW/H/Crop mismatch; 300ms lane dropout hold never renews lastRealMs
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-hudv2-'));
+        const statusPath = path.join(tmp, 'status.json');
+        const ctlPath = process.platform === 'win32'
+            ? ('\\\\.\\pipe\\cockpit-hudv2-' + process.pid + '-' + Date.now())
+            : path.join(tmp, 'ctl.sock');
+        const received = [];
+        const srv = net.createServer((c) => {
+            let buf = '';
+            c.on('data', (d) => { buf += d.toString('utf8'); });
+            c.on('end', () => { if (buf.trim()) received.push(buf.trim()); });
+        });
+        await new Promise((res) => srv.listen(ctlPath, res));
+        try {
+            const r = new OverlayRenderer({
+                log: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+                wazeStatusPath: statusPath,
+                wazeCtlPath: ctlPath,
+            });
+            r.isBench = true;
+            // Older WOC reporting hud=1, pct=36, dx=152, dy=4, keep_shown=0, NO hud_w -> already matched, sends 0 commands
+            fs.writeFileSync(statusPath, JSON.stringify({ state: 'showing', target: 'map', hud: 1, hud_state: 'showing', hud_width_pct: 36, hud_x: 152, hud_y: 4, hud_keep_shown: 0, hud_filter: 'auto' }));
+            const mkM = (lanes, opts) => {
+                const o = opts || {};
+                return {
+                    units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+                    profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+                    efficiency: {},
+                    telemetry: {
+                        speedKmh: 45, rpm: 1600,
+                        carLocked: Boolean(o.sleeping),
+                        driveMode: o.sport ? 'sport' : 'comfort',
+                        hudNav: {
+                            routeActive: o.routeActive !== false,
+                            guide: 'CarPlay',
+                            wocHudShowing: true,
+                            hasLanes: Boolean(lanes),
+                            show: o.routeActive === false ? null : {
+                                kind: 'TURN', dir: o.dir || 'RIGHT', dist: '350', unit: 'm',
+                                road: o.road || '芙蓉西路',
+                                lanes: lanes || null,
+                            },
+                        },
+                    },
+                };
+            };
+            const setBase = { enabled: true, displayTarget: 'both', hudNavMode: 'map_projection', hudMapMode: 'always', hudMapSize: 'standard', hudMapNavOverlay: true, hudShowVitals: false, hudHeadway: 'off', hudShowLanes: true, hudMapPureFilter: 'auto' };
+            r.render(mkM(mkLanes(4)), setBase, 1000);
+            await new Promise((res) => setTimeout(res, 40));
+            assert.strictEqual(received.length, 0, 'older WOC omitting hud_w must match without resending');
+            assert(r._lastHudNavCtx && r._lastHudNavCtx.wocLanes && r._lastHudNavCtx.wocLanes.lanes.length === 4, 'real lanes populate wocLanes');
+
+            // Single-frame dropout at +200ms -> held (lastRealMs remains 1000)
+            r.render(mkM(null), setBase, 1200);
+            assert(r._lastHudNavCtx && r._lastHudNavCtx.wocLanes && r._lastHudNavCtx.wocLanes.lanes.length === 4, '200ms dropout must hold lanes');
+            assert.strictEqual(r._wocLaneHold.lastRealMs, 1000, 'hold hit must NOT renew lastRealMs');
+
+            // At +350ms (1350ms) from lastRealMs=1000 -> expired!
+            r.render(mkM(null), setBase, 1350);
+            assert.strictEqual(r._lastHudNavCtx.wocLanes, null, 'dropout >300ms from lastRealMs must expire');
+
+            // Refresh lanes at 2000ms, then road change at 2100ms -> immediately clears hold!
+            r.render(mkM(mkLanes(3)), setBase, 2000);
+            assert(r._lastHudNavCtx.wocLanes && r._lastHudNavCtx.wocLanes.lanes.length === 3);
+            r.render(mkM(null, { road: '新路' }), setBase, 2100);
+            assert.strictEqual(r._lastHudNavCtx.wocLanes, null, 'road/turn change must immediately clear lane hold');
+
+            // Refresh lanes at 3000ms, then hudShowLanes=false -> immediately clears hold!
+            r.render(mkM(mkLanes(3)), setBase, 3000);
+            r.render(mkM(null), Object.assign({}, setBase, { hudShowLanes: false }), 3100);
+            assert.strictEqual(r._lastHudNavCtx.wocLanes, null, 'disabling hudShowLanes must immediately clear lane hold');
+            r.close();
+            assert.strictEqual(r._wocLaneHold, null, 'close() must clear _wocLaneHold');
+        } finally {
+            await new Promise((res) => srv.close(() => res()));
+            fs.rmSync(tmp, { recursive: true, force: true });
+        }
+    });
+
+    await test('C056-BatchC-M4-GpuTextAndTrip: lazy TRIP_BOOMERANG_FS, strict drop(text)->drop(font), GEAR_WIN & 500ms below_speed throttle', () => {
+        const { OverlayRenderer, isGpuAsciiText } = require(path.join(APP_DIR, 'overlay_renderer'));
+        assert.strictEqual(isGpuAsciiText('12.3 L/100km °Ø'), true);
+        assert.strictEqual(isGpuAsciiText('中文路名'), false);
+
+        const dropLog = [];
+        const effects = [];
+        const fontsCreated = [];
+        const textsCreated = [];
+        const uniforms = [];
+        let nextRef = 1;
+        const fakeCr = {
+            ready: true,
+            targets: 'panel,hud',
+            hostLayers: true,
+            hostMask: true,
+            renderState: true,
+            texts: true,
+            blocked: false,
+            layers: new Map(),
+            on() {},
+            image(opts) { const r = 'L' + (nextRef++); this.layers.set(r, Object.assign({ whole: false, dirty: [], pendingShow: false }, opts)); return r; },
+            effect(opts) { const r = 'E' + (nextRef++); effects.push({ ref: r, opts }); return r; },
+            font(opts) { const r = 'F' + (nextRef++); fontsCreated.push({ ref: r, opts }); return r; },
+            text(opts) { const r = 'T' + (nextRef++); textsCreated.push({ ref: r, opts }); return r; },
+            set() {},
+            setText() {},
+            uniform(ref, name, val) { uniforms.push({ ref, name, val }); },
+            pixels() { return true; },
+            drop(ref) { dropLog.push(ref); },
+            close() {},
+        };
+        const r = new OverlayRenderer({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+        r.cr = fakeCr;
+        r.ready = true;
+        r.connected = true;
+        r.crRenderState = true;
+        r.crTexts = true;
+        r.isBench = true;
+
+        const mkModel = (ov) => {
+            const o = ov || {};
+            return {
+                units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+                profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+                efficiency: { fuelLPer100km: o.fuel !== undefined ? o.fuel : 8.5, fuelBarLPer100km: o.fuel !== undefined ? o.fuel : 8.5, isDfco: false },
+                telemetry: {
+                    speedKmh: 60, rpm: 2000, gear: o.gear !== undefined ? o.gear : 4, stage: 'D', driveMode: 'comfort',
+                    odoKm: 12345, brakeBar: o.brakeBar || 0,
+                    media: { active: false },
+                    tpms: {},
+                },
+            };
+        };
+
+        // 1. TRIP_BOOMERANG_FS must NOT be created before entering Trip page (lazy creation)
+        r.render(mkModel(), { enabled: true, rightWidgetMode: 'tpms', gearDisplay: 'next_to_d', belowSpeedLine1: 'efficiency', belowSpeedLine2: 'off', belowSpeedPlate: 'none' }, 1000);
+        assert.strictEqual(effects.length, 0, 'TRIP_BOOMERANG_FS must not be created before first Trip entry');
+        assert(r._gpuTexts.gear_d && r._gpuTexts.gear_d.visible, 'gear_d uses shared GPU cr.text');
+        assert(r._gpuTexts.gear_d.rect.x >= 1461, 'gear_d GPU text strictly clears GEAR_WIN (x>=1461)');
+        assert.strictEqual(Boolean(r.layers.gear_d), false, 'pure-GPU gear_d must NOT allocate CPU Canvas layer');
+
+        // 2. Entering Trip page creates TRIP_BOOMERANG_FS once, reuses on re-entry, hides on leave
+        r.render(mkModel({ fuel: 9.2 }), { enabled: true, rightWidgetMode: 'trip' }, 1500);
+        assert.strictEqual(effects.length, 1, 'TRIP_BOOMERANG_FS created lazily on first Trip entry');
+        assert.strictEqual(r._tripBoomerangGpu.visible, true);
+        r.render(mkModel({ fuel: 11.4 }), { enabled: true, rightWidgetMode: 'tpms' }, 2000);
+        assert.strictEqual(r._tripBoomerangGpu.visible, false, 'leaving Trip hides boomerang effect');
+        r.render(mkModel({ fuel: 12.0 }), { enabled: true, rightWidgetMode: 'trip' }, 2500);
+        assert.strictEqual(effects.length, 1, 're-entering Trip reuses existing effect');
+        assert.strictEqual(r._tripBoomerangGpu.visible, true);
+
+        // 3. Refusing TRIP_BOOMERANG_FS triggers CPU fallback cleanly
+        r._handleGpuFailure(r._tripBoomerangGpu.ref, 'refused:effect:test');
+        assert.strictEqual(r._tripBoomerangGpuFailed, true);
+        assert.strictEqual(r.effectStats.tripFallbacks, 1);
+
+        // 4. below_speed 500ms continuous throttle vs immediate non-continuous update
+        const bs1 = r._smoothBelowSpeed({ value: '8.5', unit: 'l/100km', bolt: false }, '', 'efficiency', 'off', 5000);
+        assert.strictEqual(bs1.hero.value, '8.5');
+        const bs2 = r._smoothBelowSpeed({ value: '9.9', unit: 'l/100km', bolt: false }, '', 'efficiency', 'off', 5200);
+        assert.strictEqual(bs2.hero.value, '8.5', 'continuous efficiency held within 500ms window');
+        const bs3 = r._smoothBelowSpeed({ value: '9.9', unit: 'l/100km', bolt: false }, '', 'efficiency', 'off', 5500);
+        assert.strictEqual(bs3.hero.value, '9.9', 'continuous efficiency updates at >=500ms');
+        const bsOdo = r._smoothBelowSpeed({ value: '12346', unit: 'km', bolt: false }, '', 'odometer', 'off', 5550);
+        assert.strictEqual(bsOdo.hero.value, '12346', 'discrete odometer updates immediately');
+
+        // 5. gear_badge respects x=460 / M<=644 without forcing x>=1461
+        r.render(mkModel({ gear: 5 }), { enabled: true, rightWidgetMode: 'off', gearDisplay: 'below_speed', mClusterMode: true }, 6000);
+        assert(r._gpuTexts.gear_badge && r._gpuTexts.gear_badge.visible, 'gear_badge uses GPU text');
+        assert(r._gpuTexts.gear_badge.rect.x < 1000 && r._gpuTexts.gear_badge.rect.y + r._gpuTexts.gear_badge.rect.h <= 644, 'gear_badge stays at ~460 and <=644 in M mode');
+
+        // 6. Strict drop(text) BEFORE drop(font) ordering on close() / font failover
+        dropLog.length = 0;
+        r.close();
+        let lastTextDropIdx = -1;
+        let firstFontDropIdx = 1e9;
+        for (let i = 0; i < dropLog.length; i++) {
+            if (dropLog[i].charAt(0) === 'T') lastTextDropIdx = i;
+            if (dropLog[i].charAt(0) === 'F' && firstFontDropIdx === 1e9) firstFontDropIdx = i;
+        }
+        assert(lastTextDropIdx >= 0 && firstFontDropIdx < 1e9 && lastTextDropIdx < firstFontDropIdx,
+            'ALL cr.drop(text) must precede cr.drop(font), got order: ' + dropLog.join(','));
+    });
+
+    await test('C056-BatchC-M5-RssAndPool: 30s hidden prevBuf reclaim, visible preservation & UW-001 OAP pool summary', async () => {
+        const vm = require('vm');
+        const { OverlayRenderer } = require(path.join(APP_DIR, 'overlay_renderer'));
+
+        // 1. Hidden prevBuf reclaimed after >=30s when idle; visible layer prevBuf preserved
+        const r = new OverlayRenderer({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+        r.isBench = true;
+        const lVis = r._ensureOrLocal('corner_left', { target: 'panel', x: 8, y: 643, w: 100, h: 60, visible: true, z: 12 });
+        const lHid = r._ensureOrLocal('corner_right', { target: 'panel', x: 1816, y: 646, w: 96, h: 60, visible: true, z: 12 });
+        lVis.prevBuf = Buffer.alloc(100 * 60 * 4);
+        lHid.prevBuf = Buffer.alloc(96 * 60 * 4);
+        r._setVisible('corner_right', false);
+        lHid._hiddenSinceMs = 1000;
+        assert.strictEqual(r._reclaimHiddenPrevBufs(20000), 0, 'must NOT reclaim before 30s');
+        assert(lHid.prevBuf !== null);
+        assert.strictEqual(r._reclaimHiddenPrevBufs(35000), 1, 'must reclaim hidden prevBuf after >=30s');
+        assert.strictEqual(lHid.prevBuf, null, 'hidden layer prevBuf released');
+        assert(lVis.prevBuf !== null, 'visible stationary layer MUST keep prevBuf');
+        r.close();
+
+        // 2. UW-001: parseProcVmRssKB + sampleOapPoolStats on mock /proc + shed-first ordering
+        const mainSrc = fs.readFileSync(path.join(APP_DIR, 'main.js'), 'utf8');
+        const sIdx = mainSrc.indexOf('function normalizeMemoryLevel(');
+        const eIdx = mainSrc.indexOf('function buildPreviewTpms(');
+        assert(sIdx > 0 && eIdx > sIdx);
+        const sandbox = { console, Date, Math, Number, String, Object, Array, RegExp, Promise, setImmediate, require, process: { memoryUsage: () => ({ rss: 120 * 1048576, heapUsed: 30 * 1048576, external: 10 * 1048576 }), platform: 'linux' } };
+        vm.runInNewContext(mainSrc.slice(sIdx, eIdx), sandbox);
+        assert.strictEqual(sandbox.parseProcVmRssKB('Name:\tnode\nVmRSS:\t 42512 kB\n'), 42512);
+
+        const mockProc = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-proc-'));
+        try {
+            fs.mkdirSync(path.join(mockProc, '101'));
+            fs.writeFileSync(path.join(mockProc, '101', 'cmdline'), '/usr/bin/node\0/opt/oap/app.js\0');
+            fs.writeFileSync(path.join(mockProc, '101', 'status'), 'Name:\tnode\nVmRSS:\t 51200 kB\n');
+            fs.mkdirSync(path.join(mockProc, '102'));
+            fs.writeFileSync(path.join(mockProc, '102', 'cmdline'), '/usr/bin/oap-service\0');
+            fs.writeFileSync(path.join(mockProc, '102', 'status'), 'Name:\toap\nVmRSS:\t 30720 kB\n');
+            fs.mkdirSync(path.join(mockProc, '103'));
+            fs.writeFileSync(path.join(mockProc, '103', 'cmdline'), '/sbin/init\0');
+            fs.writeFileSync(path.join(mockProc, '103', 'status'), 'Name:\tinit\nVmRSS:\t 10240 kB\n');
+
+            const stats = await new Promise((res) => sandbox.sampleOapPoolStats(mockProc, res));
+            assert.strictEqual(stats.oapNodeCount, 2);
+            assert.strictEqual(stats.oapPoolRssMB, 80);
+            assert.strictEqual(stats.oapTopRssMB, 50);
+
+            const order = [];
+            let cbFn = null;
+            const fakeBg = { app: { _oapControllerListener: { oapControllerSomeipProxy: { memoryLevelChanged: { subscribe(fn) { cbFn = fn; return 1; }, unsubscribe() {} } } } } };
+            const listener = sandbox.bindMemoryLevelListener(fakeBg, {
+                log: { warn(msg) { if (msg.indexOf('oapPoolSummary') >= 0) order.push('pool:' + msg); } },
+                renderer: { shedInactiveCaches() { order.push('shed_renderer'); return 2; } },
+                hub: { mediaTracker: { shedInactiveCaches() { order.push('shed_media'); return 1; } } },
+                procRoot: mockProc,
+            });
+            cbFn('MEMORY_LOW');
+            assert.strictEqual(order[0], 'shed_renderer', 'synchronous shedInactiveCaches MUST run first');
+            assert.strictEqual(order[1], 'shed_media');
+            await new Promise((res) => setTimeout(res, 60));
+            assert(order.some((x) => x.indexOf('pool:oapPoolSummary level=low nodes=2 poolRss=80MB topRss=50MB') === 0),
+                'sanitized OAP pool summary must log asynchronously after shedding');
+            listener.cleanup();
+        } finally {
+            fs.rmSync(mockProc, { recursive: true, force: true });
+        }
+    });
+
+    await test('C056-T068-And-JokerCover: P1-1 headway compat, P1-2 7/8-lane CID & epoch clear, P1-3 8-font cap & speed fallback, Joker CarPlay cover', async () => {
+        const { Canvas } = require(path.join(KIT_RT, 'canvas'));
+        const { OverlayRenderer } = require(path.join(APP_DIR, 'overlay_renderer'));
+        const { MediaTracker } = require(path.join(APP_DIR, 'media_tracker'));
+
+        // --- P1-1: hudShowVitals=false + hudHeadway=full (default) must choose compat layout (zero overlap with hud_headway) ---
+        {
+            const r = new OverlayRenderer({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+            r.isBench = true;
+            const m = {
+                units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+                profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+                efficiency: {},
+                telemetry: {
+                    speedKmh: 60, rpm: 1800, driveMode: 'comfort',
+                    leadVehicle: { active: true, distanceM: 32, headwaySec: 1.8 },
+                    hudNav: { routeActive: true, guide: 'CarPlay', wocHudShowing: true, show: { kind: 'TURN', dir: 'RIGHT', dist: '300', unit: 'm', road: 'Main St' } },
+                },
+            };
+            r.render(m, { enabled: true, displayTarget: 'both', hudNavMode: 'map_projection', hudMapMode: 'always', hudMapNavOverlay: true, hudShowVitals: false, hudLine1: 'off', hudLine2: 'off', hudLine3: 'off', hudHeadway: 'full' }, 1000);
+            assert.strictEqual(r.lastSummary.wocHudCompat, true, 'hudHeadway=full must select compat layout even when hudShowVitals=false');
+            assert(r.layers.hud_headway.visible && r.layers.hud_nav.visible);
+            const hwR = r.layers.hud_headway.rect;
+            const navR = r.layers.hud_nav.rect;
+            const overlaps = hwR.x < navR.x + navR.w && hwR.x + hwR.w > navR.x && hwR.y < navR.y + navR.h && hwR.y + hwR.h > navR.y;
+            assert.strictEqual(overlaps, false, 'hud_headway and hud_nav must NEVER overlap');
+            r.render(m, { enabled: true, displayTarget: 'both', hudNavMode: 'map_projection', hudMapMode: 'always', hudMapNavOverlay: true, hudShowVitals: false, hudLine1: 'off', hudLine2: 'off', hudLine3: 'off', hudHeadway: 'off' }, 2000);
+            assert.strictEqual(r.lastSummary.wocHudCompat, false, 'both vitals & headway off restores standard 288x288');
+            r.close();
+        }
+
+        // --- P1-2: 7/8-lane pure-arrow CID enters wocLanes, CID-only without hn.show renders hud_nav, laneEpoch invalidates hold ---
+        {
+            const r = new OverlayRenderer({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+            r.isBench = true;
+            const mkCidLanes = (n) => {
+                const arr = [];
+                for (let i = 0; i < n; i++) arr.push({ follows: i === 1 ? ['STRAIGHT_ON'] : [], others: i === 1 ? [] : ['STRAIGHT_ON'], hi: i === 1 });
+                return arr;
+            };
+            const mkM2 = (nLanes, opts) => {
+                const o = opts || {};
+                return {
+                    units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+                    profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+                    efficiency: {},
+                    telemetry: {
+                        speedKmh: 50, rpm: 1600, driveMode: 'comfort',
+                        hudNav: {
+                            routeActive: true, guide: o.guide || 'CarPlay', wocHudShowing: true, hasLanes: false,
+                            laneEpoch: o.epoch !== undefined ? o.epoch : 4,
+                            show: o.noShow ? null : { kind: 'TURN', dir: 'RIGHT', dist: '300', unit: 'm', road: 'Main St' },
+                        },
+                    },
+                    cidVision: {
+                        app: 'amap', screenOwner: o.screenOwner || 'carplay',
+                        lane: nLanes > 0 ? { active: true, hash: 'h' + nLanes, w: 200, h: 40, rgba: Buffer.alloc(200 * 40 * 4, 200), lanes: mkCidLanes(nLanes) } : null,
+                    },
+                };
+            };
+            const s2 = { enabled: true, displayTarget: 'both', hudNavMode: 'map_projection', hudMapMode: 'always', hudMapNavOverlay: true, hudShowVitals: false, hudHeadway: 'off', hudShowLanes: true };
+            r.render(mkM2(7), s2, 1000);
+            assert(r._lastHudNavCtx && r._lastHudNavCtx.wocLanes && r._lastHudNavCtx.wocLanes.lanes.length === 7, '7-lane pure-arrow CID must enter wocLanes');
+            r.render(mkM2(8), s2, 1100);
+            assert(r._lastHudNavCtx && r._lastHudNavCtx.wocLanes && r._lastHudNavCtx.wocLanes.lanes.length === 8, '8-lane pure-arrow CID must enter wocLanes');
+            // CID-only with hn.show=null must still show hud_nav (lanes only, no fake turn)
+            r.render(mkM2(3, { noShow: true }), s2, 1200);
+            assert.strictEqual(r.layers.hud_nav.visible, true, 'CID-only lanes with routeActive & show=null must show hud_nav');
+            // T069 P1: hn.laneEpoch=0 preserved & same-junction 100ms drop holds; 4->5 clears immediately; screenOwner/guide change clears
+            r.render(mkM2(3, { epoch: 0 }), s2, 1500);
+            assert(r._lastHudNavCtx.wocLanes && r._lastHudNavCtx.wocLanes.lanes.length === 3);
+            r.render(mkM2(0, { epoch: 0 }), s2, 1600);
+            assert(r._lastHudNavCtx.wocLanes && r._lastHudNavCtx.wocLanes.lanes.length === 3, 'same-junction laneEpoch=0 100ms drop must hold');
+            r.render(mkM2(4, { epoch: 4 }), s2, 2000);
+            assert(r._lastHudNavCtx.wocLanes && r._lastHudNavCtx.wocLanes.lanes.length === 4);
+            r.render(mkM2(0, { epoch: 5 }), s2, 2100);
+            assert.strictEqual(r._lastHudNavCtx.wocLanes, null, 'hn.laneEpoch 4->5 with same road/dir must immediately clear _wocLaneHold');
+            r.render(mkM2(4, { epoch: 5, screenOwner: 'carplay', guide: 'CarPlay' }), s2, 2500);
+            r.render(mkM2(0, { epoch: 5, screenOwner: 'native', guide: 'CarPlay' }), s2, 2600);
+            assert.strictEqual(r._lastHudNavCtx.wocLanes, null, 'screenOwner change must immediately clear _wocLaneHold');
+            r.render(mkM2(4, { epoch: 5, screenOwner: 'carplay', guide: 'CarPlay' }), s2, 3000);
+            r.render(mkM2(0, { epoch: 5, screenOwner: 'carplay', guide: 'OEM' }), s2, 3100);
+            assert.strictEqual(r._lastHudNavCtx.wocLanes, null, 'guide change must immediately clear _wocLaneHold');
+            r.close();
+        }
+
+        // --- P1-3: Hard 8-font client ceiling + _speedGpu font/text/atlas refusal falls back cleanly to CPU digits ---
+        {
+            let liveFonts = 0;
+            let peakFonts = 0;
+            let nextRef = 1;
+            const liveFontSet = new Set();
+            const fakeCr = {
+                ready: true, targets: 'panel,hud', hostLayers: true, hostMask: true, renderState: true, texts: true, blocked: false,
+                layers: new Map(),
+                on() {},
+                image(opts) { const id = 'I' + (nextRef++); this.layers.set(id, Object.assign({ kind: 'image', opts }, opts)); return id; },
+                effect(opts) { const id = 'E' + (nextRef++); this.layers.set(id, { kind: 'effect', opts }); return id; },
+                font(opts) {
+                    if (liveFonts >= 8) return 0; // enforce compositor.h:322 hard 8-font ceiling!
+                    const aId = 'A' + (nextRef++);
+                    const fId = 'F' + (nextRef++);
+                    this.layers.set(aId, { kind: 'asset', opts: { target: opts.target } });
+                    this.layers.set(fId, { kind: 'font', opts: { target: opts.target, font: aId } });
+                    liveFontSet.add(fId);
+                    liveFonts++;
+                    if (liveFonts > peakFonts) peakFonts = liveFonts;
+                    return fId;
+                },
+                text(opts) { const id = 'T' + (nextRef++); this.layers.set(id, { kind: 'text', opts }); return id; },
+                set() {}, setText() {}, uniform() {}, pixels() { return true; },
+                drop(id) {
+                    if (liveFontSet.has(id)) { liveFontSet.delete(id); liveFonts--; }
+                    this.layers.delete(id);
+                },
+                close() {},
+            };
+            const r = new OverlayRenderer({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+            r.cr = fakeCr; r.ready = true; r.connected = true; r.crRenderState = true; r.crTexts = true; r.isBench = true;
+            const mkM3 = () => ({
+                units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+                profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+                efficiency: { fuelLPer100km: 7.5 },
+                telemetry: { speedKmh: 88, rpm: 2200, gear: 5, stage: 'D', driveMode: 'comfort', media: { active: false }, tpms: {} },
+            });
+            // Switch gear_d -> gear_badge -> enable speed overlay: must NEVER exceed 8 live fonts
+            r.render(mkM3(), { enabled: true, rightWidgetMode: 'off', belowSpeedLine1: 'efficiency', belowSpeedLine2: 'off', belowSpeedPlate: 'none', gearDisplay: 'next_to_d', clusterSpeedOverlay: 'off' }, 1000);
+            r.render(mkM3(), { enabled: true, rightWidgetMode: 'off', belowSpeedLine1: 'efficiency', belowSpeedLine2: 'off', belowSpeedPlate: 'none', gearDisplay: 'below_speed', gearNudgeX: 3, clusterSpeedOverlay: 'off' }, 1500);
+            r.render(mkM3(), { enabled: true, rightWidgetMode: 'off', belowSpeedLine1: 'efficiency', belowSpeedLine2: 'off', belowSpeedPlate: 'none', gearDisplay: 'below_speed', gearNudgeX: 3, clusterSpeedOverlay: 'on' }, 2000);
+            assert(peakFonts <= 8, 'live font count must NEVER exceed 8, got ' + peakFonts);
+            assert(r._speedGpu && r._speedGpu.fontAtlasRef, '_speedGpu must track owned atlas ref');
+
+            // Refuse _speedGpu's owned atlas ref -> _handleGpuFailure returns true and next render draws CPU speed digits!
+            const atlasRef = r._speedGpu.fontAtlasRef;
+            assert.strictEqual(r._handleGpuFailure(atlasRef, 'refused:asset:test'), true, '_handleGpuFailure must handle _speedGpu atlas refusal');
+            assert.strictEqual(r._speedGpu, null);
+            assert.strictEqual(r._speedGpuFailed, true);
+            r.render(mkM3(), { enabled: true, rightWidgetMode: 'off', clusterSpeedOverlay: 'on' }, 2500);
+            assert.strictEqual(r._speedGpu, null, 'must NOT rebuild _speedGpu in same connection after refusal');
+            assert(r.layers.speed && r.layers.speed.visible && r.layers.speed._renderedKey.indexOf('88|') === 0, 'CPU speed layer must draw numeric digits (88) after GPU refusal');
+            r.close();
+        }
+
+        // --- Joker CarPlay Apple Music stuck-cover fix ---
+        {
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-joker-cov-'));
+            const coverPath = path.join(tmpDir, 'carplay_cover.png');
+            try {
+                const mkPng = (hex) => { const c = new Canvas(16, 16); c.clear(hex); return c.png(); };
+                const pngA = mkPng('#1d4ed8');
+                const pngB = mkPng('#16a34a');
+                const pngC = mkPng('#dc2626');
+                fs.writeFileSync(coverPath, pngA);
+
+                const mt = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+                mt._hmiSub = { proxy: { getValue: () => Promise.resolve(null) } }; // HMI returns empty for CarPlay
+                let mpPollMeta = [{ key: 3, value: 'Song 1' }, { key: 5, value: 'Artist 1' }, { key: 6, value: 'Album 1' }, { key: 16, value: coverPath }];
+                mt._mpSubs = [{ inst: 'CarPlayMedia', sub: { proxy: { getValue: () => Promise.resolve(mpPollMeta) } } }];
+                mt.feedMediaPlayerState({ playerState: 1 }, 1000, 'CarPlayMedia');
+                mt.feedMediaPlayerMetadata(mpPollMeta, 1000, 'CarPlayMedia');
+                await new Promise((res) => setTimeout(res, 150));
+                assert(mt.cover && mt.cover.id, 'Song 1 cover must load');
+                const rev1 = mt.coverRev;
+                const id1 = mt.cover.id;
+
+                // Case A: Song 2 mp_meta starts async file read while hmi_meta/hmi_prog bump _trackGen mid-read -> MUST NOT reject as stale_gen!
+                fs.writeFileSync(coverPath, pngB);
+                mpPollMeta = [{ key: 3, value: 'Song 2' }, { key: 5, value: 'Artist 2' }, { key: 6, value: 'Album 2' }, { key: 16, value: coverPath }];
+                mt.feedMediaPlayerMetadata(mpPollMeta, 2000, 'CarPlayMedia');
+                mt.feedHmiMetadata({ firstLineText: 'Song 2', secondLineText: 'Artist 2', trackId: 202 }, 2002);
+                mt.feedHmiProgress({ elapsedTime: 1, totalTime: 240 }, 2004);
+                await new Promise((res) => setTimeout(res, 180));
+                assert(mt.cover && mt.cover.id !== id1 && mt.coverRev > rev1, 'Song 2 cover MUST update even when hmi_meta/hmi_prog bump _trackGen during file read');
+                const rev2 = mt.coverRev;
+                const id2 = mt.cover.id;
+
+                // Case B: Song 3 skips while reused coverFile STILL holds Song 2's old bytes on disk; MGU overwrites file 260ms later!
+                mpPollMeta = [{ key: 3, value: 'Song 3' }, { key: 5, value: 'Artist 3' }, { key: 6, value: 'Album 3' }, { key: 16, value: coverPath }];
+                mt.feedMediaPlayerMetadata(mpPollMeta, 3000, 'CarPlayMedia');
+                await new Promise((res) => setTimeout(res, 100));
+                assert.strictEqual(mt._coverPending, true, 'reading unchanged old bytes on reused coverFile must keep _coverPending=true');
+                // Now MGU overwrites coverPath with Song 3's new cover; watcher/poll must pick it up even though this.cover !== null!
+                fs.writeFileSync(coverPath, pngC);
+                mt._queryCoverArtNow('s1_450', '', null);
+                await new Promise((res) => setTimeout(res, 180));
+                assert(mt.cover && mt.cover.id !== id2 && mt.coverRev > rev2, 'Song 3 delayed overwrite on reused coverFile MUST update cover even when previous cover is still displayed');
+                mt.stop();
+
+                // Case C: Slow native C++ decode (~120ms) + mid-decode hmi_meta/hmi_prog _trackGen bump MUST NOT abort owned CarPlay coverFile as stale_gen
+                const net = require('net');
+                const sockPath = process.platform === 'win32'
+                    ? ('\\\\.\\pipe\\cockpit-joker-c-' + process.pid + '-' + Date.now())
+                    : path.join(os.tmpdir(), 'cockpit-joker-c-' + process.pid + '-' + Date.now() + '.sock');
+                let onPayload = null;
+                const srv = net.createServer((conn) => {
+                    conn.on('error', () => {});
+                    const chunks = [];
+                    let total = 0;
+                    let expected = 0;
+                    conn.on('data', (c) => {
+                        chunks.push(c); total += c.length;
+                        if (!expected && total >= 16) expected = 16 + Buffer.concat(chunks, total).readUInt32LE(8);
+                        if (expected && total >= expected) {
+                            if (typeof onPayload === 'function') { const cb = onPayload; onPayload = null; cb(); }
+                            const outSide = Buffer.concat(chunks, total).readUInt16LE(4);
+                            const resp = Buffer.alloc(20 + outSide * outSide * 4);
+                            resp.writeUInt32LE(0x314F5643, 0);
+                            resp.writeUInt16LE(0, 4);
+                            resp.writeUInt16LE(outSide, 6);
+                            resp[8] = 80; resp[9] = 190; resp[10] = 240; resp[11] = 2;
+                            resp.writeUInt16LE(16, 12); resp.writeUInt16LE(16, 14);
+                            resp.writeUInt32LE(outSide * outSide * 4, 16);
+                            for (let i = 20; i < resp.length; i += 4) { resp[i] = 80; resp[i + 1] = 190; resp[i + 2] = 240; resp[i + 3] = 255; }
+                            const t = setTimeout(() => { try { conn.end(resp); } catch (e) {} }, 120);
+                            t.unref();
+                        }
+                    });
+                });
+                await new Promise((resolve) => srv.listen(sockPath, resolve));
+                try {
+                    const mtC = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+                    mtC._coverSockPath = sockPath;
+                    const pngD = mkPng('#f59e0b');
+                    fs.writeFileSync(coverPath, pngD);
+                    const payloadSent = new Promise((resolve) => { onPayload = resolve; });
+                    mtC.feedMediaPlayerState({ playerState: 1 }, 1000, 'CarPlayMedia');
+                    mtC.feedMediaPlayerMetadata([{ key: 3, value: 'Song C1' }, { key: 5, value: 'Artist C1' }, { key: 6, value: 'Album C1' }, { key: 16, value: coverPath }], 1000, 'CarPlayMedia');
+                    await payloadSent;
+                    // Bump _trackGen via HMI meta & prog WHILE C++ native decode is in flight!
+                    mtC.feedHmiMetadata({ firstLineText: 'Song C1', secondLineText: 'Artist C1', trackId: 301 }, 1020);
+                    mtC.feedHmiProgress({ elapsedTime: 0, totalTime: 210 }, 1025);
+                    mtC.feedHmiProgress({ elapsedTime: 1, totalTime: 215 }, 1030);
+                    await new Promise((res) => setTimeout(res, 240));
+                    assert(mtC.cover && mtC.coverRev >= 1 && mtC._coverOwnerInst === 'CarPlayMedia', 'Case C: owned CarPlay coverFile must survive mid-native-decode _trackGen bumps');
+                    assert.strictEqual(mtC.coverDecodeStats.staleSkipped, 0, 'Case C: native decode must NOT be aborted as staleSkipped');
+                    mtC.stop();
+                } finally {
+                    await new Promise((resolve) => srv.close(resolve));
+                }
+
+                // Case D: Failed async decode must NOT prematurely clear _coverPending before commit succeeds
+                {
+                    const mtD = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+                    mtD.feedMediaPlayerState({ playerState: 1 }, 1000, 'CarPlayMedia');
+                    mtD.feedMediaPlayerMetadata([{ key: 3, value: 'Song D1' }, { key: 5, value: 'Artist D1' }, { key: 18, value: pngA }], 1000, 'CarPlayMedia');
+                    await new Promise((res) => setTimeout(res, 150));
+                    assert(mtD.cover && mtD._coverPending === false);
+                    // Corrupt PNG (valid 24-byte PNG header magic, truncated/bad body) on Song D2
+                    const badPng = Buffer.concat([pngB.slice(0, 24), Buffer.from([0xde, 0xad, 0xbe, 0xef])]);
+                    mtD.feedMediaPlayerMetadata([{ key: 3, value: 'Song D2' }, { key: 5, value: 'Artist D2' }, { key: 18, value: badPng }], 2000, 'CarPlayMedia');
+                    await new Promise((res) => setTimeout(res, 150));
+                    assert.strictEqual(mtD._coverPending, true, 'Case D: failed async decode must keep _coverPending=true for retry');
+                    mtD.stop();
+                }
+
+                // Case E: Dual-phone (CarPlayMedia + ExternalDeviceBtB) simultaneous playing=true hardening
+                {
+                    const mtE = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+                    fs.writeFileSync(coverPath, pngA);
+                    mtE.feedHmiMenu({ selectedEntryId: 1, menuEntries: [{ id: 1, iconKind: 'CARPLAY' }, { id: 2, iconKind: 'BLUETOOTH' }] });
+                    const menuAt = mtE._hmiMenuAt;
+                    mtE.feedMediaPlayerState({ playerState: 1 }, menuAt, 'CarPlayMedia');
+                    mtE.feedMediaPlayerMetadata([{ key: 3, value: 'Song E1' }, { key: 5, value: 'Artist E1' }, { key: 16, value: coverPath }], menuAt, 'CarPlayMedia');
+                    await new Promise((res) => setTimeout(res, 150));
+                    assert(mtE.cover && mtE._activeMpInst === 'CarPlayMedia');
+                    const revE1 = mtE.coverRev;
+                    // Stale/background Android BT PLAYING heartbeat (stateAt <= _hmiMenuAt) must NOT hijack or wipe CarPlay cover
+                    mtE.feedMediaPlayerState({ playerState: 1 }, menuAt - 200, 'ExternalDeviceBtB');
+                    assert.strictEqual(mtE._activeMpInst, 'CarPlayMedia', 'Case E: stale BT PLAYING must not hijack active CarPlayMedia');
+                    assert(mtE.cover, 'Case E: stale BT PLAYING must not wipe CarPlay cover');
+                    // Subsequent CarPlay skip must still update cover cleanly
+                    fs.writeFileSync(coverPath, pngB);
+                    mtE.feedMediaPlayerMetadata([{ key: 3, value: 'Song E2' }, { key: 5, value: 'Artist E2' }, { key: 16, value: coverPath }], menuAt + 1000, 'CarPlayMedia');
+                    await new Promise((res) => setTimeout(res, 180));
+                    assert(mtE.cover && mtE.coverRev > revE1, 'Case E: CarPlay cover must update even while BT slot has stale playing=true');
+                    // Fresh user switch to Android BT (now > _hmiMenuAt) MUST still take over immediately
+                    mtE.feedMediaPlayerState({ playerState: 1 }, menuAt + 5000, 'ExternalDeviceBtB');
+                    assert.strictEqual(mtE._activeMpInst, 'ExternalDeviceBtB', 'Case E: fresh user switch to BT (> _hmiMenuAt) must take over');
+                    mtE.stop();
+                }
+
+                // Case F (T069 P2): coverFile read_err & bad_magic must settle once as incomplete (never lock empty or double-count); valid file after cooldown recovers; 4 true empty stages still lock
+                {
+                    const missingPath = path.join(tmpDir, 'missing_cover.png');
+                    const badPath = path.join(tmpDir, 'bad_cover.png');
+                    fs.writeFileSync(badPath, Buffer.from('not-an-image-at-all'));
+                    const run4Stages = async (mtObj, mpMetaPayload) => {
+                        mtObj._hmiSub = { proxy: { getValue: () => Promise.resolve(null) } };
+                        mtObj._mpSubs = [{ inst: 'CarPlayMedia', sub: { proxy: { getValue: () => Promise.resolve(mpMetaPayload) } } }];
+                        const cyc = {
+                            id: 1, identKey: mtObj._computeAuthoritativeTrackIdentity('CarPlayMedia'),
+                            targetInst: 'CarPlayMedia', gen: mtObj._trackGen || 0, epoch: mtObj._sourceEpoch || 0,
+                            completedEmptyStages: 0, incompleteStages: 0, lastStageOutcome: '',
+                            activeQueries: 0, finalFired: false, gotCover: false,
+                        };
+                        mtObj._refetchCycle = cyc;
+                        for (let s = 1; s <= 4; s++) {
+                            if (s === 4) cyc.finalFired = true;
+                            mtObj._queryCoverArtNow('s' + s, '', cyc);
+                            await new Promise((res) => setTimeout(res, 60));
+                        }
+                        return cyc;
+                    };
+
+                    // F1: 4 missing coverFile reads -> incomplete, NOT empty lock, total settled <= 4
+                    const mtF1 = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+                    const metaMissing = [{ key: 3, value: 'Song F1' }, { key: 5, value: 'Artist F1' }, { key: 16, value: missingPath }];
+                    mtF1.feedMediaPlayerState({ playerState: 1 }, 1000, 'CarPlayMedia');
+                    mtF1.feedMediaPlayerMetadata(metaMissing, 1000, 'CarPlayMedia');
+                    await new Promise((res) => setTimeout(res, 60));
+                    const cycF1 = await run4Stages(mtF1, metaMissing);
+                    assert.strictEqual(mtF1._emptyCoverLock, null, 'F1: 4 missing coverFile reads must NOT lock empty cover');
+                    assert.strictEqual(cycF1.completedEmptyStages, 0, 'F1: missing coverFile must not count as empty');
+                    assert(cycF1.completedEmptyStages + cycF1.incompleteStages <= 4, 'F1: total settled stages must be <= 4');
+                    mtF1.stop();
+
+                    // F2: 4 corrupt/bad-magic coverFile reads -> single-shot incomplete (never 8!), no empty lock, recovers after cooldown when file becomes valid
+                    const mtF2 = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+                    const metaBad = [{ key: 3, value: 'Song F2' }, { key: 5, value: 'Artist F2' }, { key: 16, value: badPath }];
+                    mtF2.feedMediaPlayerState({ playerState: 1 }, 1000, 'CarPlayMedia');
+                    mtF2.feedMediaPlayerMetadata(metaBad, 1000, 'CarPlayMedia');
+                    await new Promise((res) => setTimeout(res, 60));
+                    const cycF2 = await run4Stages(mtF2, metaBad);
+                    assert.strictEqual(mtF2._emptyCoverLock, null, 'F2: 4 bad-magic coverFile reads must NOT lock empty cover');
+                    assert.strictEqual(cycF2.completedEmptyStages, 0, 'F2: bad-magic coverFile must not count as empty');
+                    assert.strictEqual(cycF2.incompleteStages, 4, 'F2: 4 stages must settle exactly once each (got ' + cycF2.incompleteStages + ')');
+                    // Simulate cooldown expiry & file becoming valid
+                    if (mtF2._refetchCooldown) mtF2._refetchCooldown.untilMs = Date.now() - 1;
+                    fs.writeFileSync(badPath, pngC);
+                    mtF2._queryCoverArtNow('s1_450', '', null);
+                    await new Promise((res) => setTimeout(res, 150));
+                    assert(mtF2.cover && mtF2.coverRev >= 1, 'F2: valid coverFile after cooldown must recover cleanly');
+                    mtF2.stop();
+
+                    // F3: 4 genuinely empty stages (no coverFile, no coverBytes, HMI null) -> MUST lock empty cover
+                    const mtF3 = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+                    const metaNoCov = [{ key: 3, value: 'Song F3' }, { key: 5, value: 'Artist F3' }];
+                    mtF3.feedMediaPlayerState({ playerState: 1 }, 1000, 'CarPlayMedia');
+                    mtF3.feedMediaPlayerMetadata(metaNoCov, 1000, 'CarPlayMedia');
+                    const cycF3 = await run4Stages(mtF3, metaNoCov);
+                    assert.strictEqual(cycF3.completedEmptyStages, 4, 'F3: 4 truly empty stages must count 4');
+                    assert(mtF3._emptyCoverLock && mtF3._emptyCoverLock.identKey, 'F3: 4 truly empty stages must still set _emptyCoverLock');
+                    mtF3.stop();
+                }
+            } finally {
+                fs.rmSync(tmpDir, { recursive: true, force: true });
+            }
+        }
+    });
+
+    await test('C057 / v0.10.9 M1-M5 + T071/T072 regressions: direct rect across off, hudMapZoom, yield_route demand, 61s l.cv reclaim, 1-slot GPU text, late cover stat guard & marquee throttle', async () => {
+        const { OverlayRenderer, resolveWocHudPreset, normalizeHudMapZoom } = require(path.join(APP_DIR, 'overlay_renderer'));
+        const { MediaTracker } = require(path.join(APP_DIR, 'media_tracker'));
+        const { migrateLaneSettings } = require(path.join(APP_DIR, 'driver_profile'));
+        const { SignalHub } = require(path.join(APP_DIR, 'signals'));
+        const bmwFont = require(path.join(APP_DIR, 'bmw_font'));
+        const visible = require(path.join(ROOT, 'shared', 'visible'));
+        const EventEmitter = require('events');
+
+        // 1. M2/M3: hudMapZoom default 133 & 5-level normalization + OEM ACC/speed zero-overlap across standard/compact/compat/nudge extremes
+        assert.strictEqual(normalizeHudMapZoom(undefined), 133);
+        assert.strictEqual(normalizeHudMapZoom('100'), 100);
+        assert.strictEqual(normalizeHudMapZoom('120'), 120);
+        assert.strictEqual(normalizeHudMapZoom('133'), 133);
+        assert.strictEqual(normalizeHudMapZoom('140'), 140);
+        assert.strictEqual(normalizeHudMapZoom('150'), 150);
+        assert.strictEqual(normalizeHudMapZoom('999'), 133);
+        for (const sz of ['standard', 'compact']) {
+            for (const compat of [false, true]) {
+                for (const hx of [-40, 0, 40]) {
+                    for (const hy of [-40, 0, 80]) {
+                        const p = resolveWocHudPreset(sz, hx, hy, compat, '133');
+                        assert.strictEqual(p.zoom, 133);
+                        assert(p.x >= (compat ? 408 : 406), 'map x must stay clear of OEM ACC/speed (<=395), got ' + p.x);
+                        assert(!visible.overlaps({ x: p.x, y: p.y, w: p.w, h: p.h }, visible.HUD_BMW), 'map must not overlap BMW ACC/speed');
+                    }
+                }
+            }
+        }
+        // Standard left card (136,100,268,100) must clear OEM ACC (y>=202) and map (x>=408)
+        assert(!visible.overlaps({ x: 136, y: 100, w: 268, h: 100 }, visible.HUD_BMW), '268x100 left card must stay strictly above ACC');
+
+        // 2. M4: oem_nav_vision -> yield_route migration without enabling amapLaneOutput='oem', and SignalHub keeps nav=true on HUD-only yield_route
+        const legacyProfile = { hudNavMode: 'oem_nav_vision', amapLaneOutput: 'cutout', hudMapZoom: 'bad' };
+        assert.strictEqual(migrateLaneSettings(legacyProfile), true);
+        assert.strictEqual(legacyProfile.hudNavMode, 'yield_route');
+        assert.strictEqual(legacyProfile.amapLaneOutput, 'cutout', 'migration must NEVER auto-enable oem lane injection');
+        assert.strictEqual(legacyProfile.hudMapZoom, '133');
+        assert.strictEqual(migrateLaneSettings(legacyProfile), false, 're-migration must be idempotent');
+
+        const hubHudOnly = new SignalHub({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+        const demHudOnly = hubHudOnly.syncDemand({ enabled: true, displayTarget: 'hud', hudNavMode: 'yield_route' });
+        assert.strictEqual(demHudOnly.nav, true, 'yield_route on hud-only must keep navTracker active for routeActive');
+        const demBothOff = hubHudOnly.syncDemand({ enabled: true, displayTarget: 'both', hudNavMode: 'yield_route', clusterLaneBar: false, clusterTurnCard: false, clusterEtaPill: false });
+        assert.strictEqual(demBothOff.nav, true, 'yield_route on both with cluster nav items off must still keep navTracker active');
+
+        // 3. M5-4: bmw_font byte budget & trimGlyphCache
+        const stBefore = bmwFont.getGlyphCacheStats();
+        assert.strictEqual(stBefore.maxEntries, 700);
+        assert.strictEqual(stBefore.maxBytes, 2 * 1024 * 1024);
+        assert.strictEqual(typeof bmwFont.trimGlyphCache(0), 'number');
+        assert.strictEqual(bmwFont.getGlyphCacheStats().entries, 0);
+        assert.strictEqual(bmwFont.getGlyphCacheStats().bytes, 0);
+
+        // 4. M1 + M5-2 + M5-6 + M5-7: direct rect across off (packet-reconstructed byte equivalence), 61s l.cv reclaim + pre-textWidth restore, 1-slot singleFont GPU budget & refused fallback, corner_right zero-canvas bypass, shared 1500ms lyric throttle
+        class FakeCrC057 extends EventEmitter {
+            constructor() {
+                super();
+                this.nextRef = 1;
+                this.layers = new Map();
+                this.targets = 'panel hud';
+                this.texts = true;
+                this.blocked = false;
+                this.failNextPixels = false;
+                this.failNextPixelsRef = 0;
+                this.pixelCalls = [];
+                this.fontCalls = [];
+                this.textCalls = [];
+                this.dropCalls = [];
+                this.fbByRef = new Map();
+            }
+            image(opts) {
+                const ref = this.nextRef++;
+                this.layers.set(ref, { kind: 'image', opts: Object.assign({}, opts), whole: false, dirty: [], pendingShow: false });
+                this.fbByRef.set(ref, Buffer.alloc(opts.iw * opts.ih * 4));
+                return ref;
+            }
+            asset(opts) {
+                const ref = this.nextRef++;
+                this.layers.set(ref, { kind: 'asset', opts: Object.assign({}, opts), whole: false, dirty: [], have: false });
+                return ref;
+            }
+            effect(opts) {
+                const ref = this.nextRef++;
+                this.layers.set(ref, { kind: 'effect', opts: Object.assign({}, opts) });
+                return ref;
+            }
+            bind() { return true; }
+            font(opts) {
+                const ref = this.nextRef++;
+                const atlasRef = this.nextRef++;
+                this.layers.set(ref, { kind: 'font', opts: Object.assign({}, opts, { font: atlasRef }) });
+                this.fontCalls.push({ ref, opts });
+                return ref;
+            }
+            text(opts) {
+                const ref = this.nextRef++;
+                this.layers.set(ref, { kind: 'text', opts: Object.assign({}, opts) });
+                this.textCalls.push({ ref, opts });
+                return ref;
+            }
+            setText(ref, txt) {
+                const l = this.layers.get(ref);
+                if (l) l.opts.text = txt;
+                return true;
+            }
+            uniform() { return true; }
+            set(ref, opts) {
+                const l = this.layers.get(ref);
+                if (l) Object.assign(l.opts, opts);
+                return true;
+            }
+            pixels(ref, rects, buf) {
+                if (this.failNextPixels && (!this.failNextPixelsRef || this.failNextPixelsRef === ref)) {
+                    this.failNextPixels = false;
+                    this.failNextPixelsRef = 0;
+                    return false;
+                }
+                this.pixelCalls.push({ ref, rects, len: buf ? buf.length : 0 });
+                const l = this.layers.get(ref);
+                if (l && l.kind === 'asset') l.have = true;
+                const fb = this.fbByRef.get(ref);
+                if (fb && l && l.kind === 'image' && buf) {
+                    const stride = l.opts.iw * 4;
+                    if (!rects) {
+                        buf.copy(fb);
+                    } else {
+                        let pos = 0;
+                        for (let i = 0; i < rects.length; i++) {
+                            const rc = rects[i];
+                            const rowB = rc.w * 4;
+                            for (let y = 0; y < rc.h; y++) {
+                                buf.copy(fb, (rc.y + y) * stride + rc.x * 4, pos, pos + rowB);
+                                pos += rowB;
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+            drop(ref) {
+                this.dropCalls.push(ref);
+                this.layers.delete(ref);
+                this.fbByRef.delete(ref);
+                return true;
+            }
+            connect() {}
+            host() {}
+            unhost() {}
+            close() {}
+        }
+
+        const fakeCr = new FakeCrC057();
+        const r = new OverlayRenderer({
+            ClusterRender: function () { return fakeCr; },
+            allowPanel: true,
+            log: { info() {}, warn() {}, error() {}, debug() {} },
+        });
+        r.connect();
+        fakeCr.emit('ready');
+
+        const mkModel = (bcStep, title, elapsedSec, trackGen) => ({
+            telemetry: {
+                speedKmh: 60, stage: 'D', gear: 4, driveMode: 'comfort',
+                soc12: 72, oilTempC: 90, coolantTempC: 90,
+                tpms: { FL: { pressureBar: 2.4, tempC: 30 }, FR: { pressureBar: 2.4, tempC: 30 }, RL: { pressureBar: 2.6, tempC: 30 }, RR: { pressureBar: 2.6, tempC: 30 } },
+                media: {
+                    active: true, everActive: true, playing: true, source: 'CarPlay',
+                    title: title || 'Short Title', artist: 'Artist A', album: '',
+                    elapsedSec: typeof elapsedSec === 'number' ? elapsedSec : 30,
+                    totalSec: 200, remainSec: 200 - (typeof elapsedSec === 'number' ? elapsedSec : 30),
+                    frac: (typeof elapsedSec === 'number' ? elapsedSec : 30) / 200,
+                    cover: null, coverRev: 1, trackSinceMs: 1000, titleSinceMs: 1000,
+                    trackBoundaryKey: (trackGen || 1) + '|CarPlay|CarPlayMedia|Artist A||200',
+                    bcStep,
+                },
+            },
+            profile: { vehicleType: 'ice', isEv: false, isIce: true, mode: 'ice' },
+            efficiency: { fuelLPer100km: 7.2, fuelBarLPer100km: 7.2, isDfco: false },
+            units: { system: 'metric', speedUnit: 'kmh', distUnit: 'km', tempUnit: 'C', pressUnit: 'bar', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km' },
+        });
+        const baseS = { enabled: true, displayTarget: 'both', widgetMedia: true, widgetTrip: true, widgetTpms: true, mediaBackdrop: false, cornerRightDisplay: 'soc12', bcDefaultPage: 'tpms' };
+
+        // 4a. corner_right GPU zero-canvas bypass + 1-slot font counting
+        r.render(mkModel(0, 'Short Title', 30, 1), baseS, 10000);
+        assert.strictEqual(r.layers.corner_right, undefined, 'corner_right must bypass CPU canvas allocation when GPU singleFont succeeds');
+        assert(r._gpuTexts.corner_right_val && r._gpuTexts.corner_right_val.visible, 'corner_right_val GPU text must be active');
+        assert(r._gpuTexts.corner_right_tag && r._gpuTexts.corner_right_tag.visible, 'corner_right_tag GPU text must be active');
+        assert(r._activeGpuFontCount() <= 8, 'active GPU font slots must respect <=8 ceiling, got ' + r._activeGpuFontCount());
+
+        // 4b. tpms -> off -> media (no backdrop): rw_media framebuffer must be byte-for-byte identical to canvas!
+        r.render(mkModel(1, 'Short Title', 30, 1), baseS, 10500); // off
+        assert.strictEqual(r._rwDeliveredPage, 'off');
+        fakeCr.pixelCalls.length = 0;
+        r.render(mkModel(2, 'Short Title', 30, 1), baseS, 11000); // media (no backdrop)
+        const rwRef = r.layers.rw_media.ref;
+        const rwFb = fakeCr.fbByRef.get(rwRef);
+        const rwCvBuf = Buffer.from(r.layers.rw_media.cv.d.buffer, r.layers.rw_media.cv.d.byteOffset, r.layers.rw_media.cv.d.length);
+        assert.ok(rwFb.equals(rwCvBuf), 'tpms -> off -> media reconstructed framebuffer must equal canvas byte-for-byte (zero stale pixels!)');
+        assert(r._gpuTexts.media_remain && r._gpuTexts.media_remain.visible, 'media_remain GPU text must be active when playing');
+
+        // 4c. Playing remain-time 1 Hz ticks with GPU media_remain must produce 0 right_widget pixel uploads!
+        fakeCr.pixelCalls.length = 0;
+        r.render(mkModel(2, 'Short Title', 31, 1), baseS, 12000);
+        r.render(mkModel(2, 'Short Title', 32, 1), baseS, 13000);
+        assert.strictEqual(fakeCr.pixelCalls.filter((c) => c.ref === rwRef).length, 0, '1 Hz remain-time ticks with GPU media_remain must send 0 right_widget pixel uploads');
+
+        // 4d. refused on media_remain GPU text falls back cleanly to CPU on next render
+        const remRef = r._gpuTexts.media_remain.textRef;
+        fakeCr.emit('refused', 'set', remRef, 'no_slot');
+        assert.strictEqual(r._gpuTextFailedSlots.media_remain, true);
+        r.render(mkModel(2, 'Short Title', 33, 1), baseS, 14000);
+        assert(fakeCr.pixelCalls.filter((c) => c.ref === rwRef).length >= 1, 'refused media_remain must fall back to CPU upload');
+
+        // 4e. Shared 1500ms lyric throttle across render + renderMediaFast + immediate flush on real track change
+        const longA = 'Very Long Lyric Line Number One That Exceeds Card Width Easily 111';
+        const longB = 'Very Long Lyric Line Number Two That Exceeds Card Width Easily 222';
+        const longC = 'Brand New Song Title After Real Track Change Exceeds Card Width 333';
+        r.render(mkModel(2, longA, 34, 2), baseS, 20000);
+        const uploadsAtA = r.marqueeStats.texUploads;
+        r.renderMediaFast(mkModel(2, longB, 34.4, 2).telemetry.media, baseS, 20400);
+        assert.strictEqual(r.marqueeStats.texUploads, uploadsAtA, 'same-track lyric update within 1500ms must be throttled');
+        r.renderMediaFast(mkModel(2, longC, 1, 3).telemetry.media, baseS, 20600);
+        assert(r._mediaTitleThrottle.dispTitle === longC, 'real track boundary change must bypass 1500ms lyric throttle immediately');
+
+        // 4f. C058-R1: rw_media preserves prevBuf & shared cv across hidden periods for 0 B visible_flip,
+        // while deferred marquee handoff still works cleanly on off -> media with a new scrolling title!
+        r.render(mkModel(1, longC, 2, 3), baseS, 21000); // off
+        r.layers.rw_media._hiddenSinceMs = 21000;
+        r._lastPrevBufReclaimAt = 0;
+        r._reclaimHiddenPrevBufs(52000); // +31s
+        assert.ok(r.layers.rw_media.prevBuf, 'rw_media keeps prevBuf across hidden periods for hot visible_flip');
+        assert.ok(r.layers.rw_media.cv, 'rw_media keeps shared cv');
+        r._lastPrevBufReclaimAt = 0;
+        r._reclaimHiddenPrevBufs(82000); // +61s
+        assert.ok(r.layers.rw_media.cv, 'rw_media keeps shared cv at 61s');
+        // Reshowing media with a NEW scrolling title: frame 1 defers GPU marquee (static title drawn);
+        // frame 2 clears static title background and reveals GPU marquee!
+        const longD = 'New Scrolling Track After Reclaim Exceeding Card Width Easily 444';
+        r.render(mkModel(2, longD, 3, 4), baseS, 83000);
+        assert.ok(r.layers.rw_media.cv, 'off -> media must have valid l.cv before measuring textWidth');
+        assert.strictEqual(r._rwDeliveredPage, 'media');
+        assert.ok(r._marqueeDeferred, 'off -> media with new scrolling title must defer GPU marquee on frame 1');
+        assert.strictEqual(r._marqueeGpu && r._marqueeGpu.visible, false, 'GPU marquee must stay hidden on frame 1');
+        // Frame 2: main layer drained & unblocked -> clears static title & uploads/reveals GPU marquee
+        const texBeforeReveal = r.marqueeStats.texUploads;
+        r.render(mkModel(2, longD, 3.2, 4), baseS, 83200);
+        assert.strictEqual(r._marqueeDeferred, null, 'frame 2 must settle deferred marquee handoff');
+        assert(r.marqueeStats.texUploads > texBeforeReveal, 'frame 2 must upload marquee texture');
+        assert.strictEqual(r._marqueeGpu && r._marqueeGpu.visible, true, 'frame 2 must reveal GPU marquee');
+        // Failed cr.pixels on marquee asset must NOT advance titleTexKey or reveal stale texture
+        const prevTexKey = r._marqueeGpu.titleTexKey;
+        const prevTexUps = r.marqueeStats.texUploads;
+        fakeCr.failNextPixels = true;
+        const okFail = r._syncMarqueeGpu({ x: 1260, y: 370, w: 400, h: 56 }, { text: 'Brand New Fail Title Exceeding Width 999999999999999999', size: 32, textW: 800, overflow: 400, offsetPx: 0, scrolling: true }, 'en|32|FailTitle', r.layers.rw_media);
+        assert.strictEqual(okFail, false, 'failed cr.pixels on marquee asset must return false');
+        assert.strictEqual(r._marqueeGpu.titleTexKey, prevTexKey, 'failed cr.pixels must NOT advance titleTexKey');
+        assert.strictEqual(r.marqueeStats.texUploads, prevTexUps, 'failed cr.pixels must NOT increment texUploads');
+        assert.strictEqual(r._marqueeGpu.visible, false, 'failed cr.pixels must keep marquee hidden');
+
+        // 4g. T073 P1-2: Marquee retry after asset pixels=false MUST clear static title base in BOTH render() and renderMediaFast()!
+        const alphaDiff = (a, b) => {
+            let diff = 0;
+            for (let i = 3; i < a.length; i += 4) if (a[i] !== b[i]) diff++;
+            return diff;
+        };
+        const longRetry1 = 'Retry Track One After Marquee Refusal Exceeding Card Width 555';
+        const longRetry2 = 'Retry Track Two Fast Path After Marquee Refusal Exceeding Width 666';
+        // Path A: render() marquee refusal -> fallback static -> next render() retry -> must equal clean title-free base
+        r.render(mkModel(1, longRetry1, 1, 5), baseS, 84000); // off
+        r.render(mkModel(2, longRetry1, 1.1, 5), baseS, 84100); // frame 1 deferred (static)
+        assert.ok(r._marqueeDeferred, 'frame 1 deferred');
+        fakeCr.failNextPixels = true;
+        fakeCr.failNextPixelsRef = r._marqueeGpu.assetRef;
+        r.render(mkModel(2, longRetry1, 1.3, 5), baseS, 84300); // marquee asset pixels fails -> static fallback drawn
+        assert.strictEqual(r._marqueeGpu.visible, false, 'marquee must stay hidden after asset pixels failure');
+        const fbAfterFailRender = Buffer.from(fakeCr.fbByRef.get(rwRef));
+        r.render(mkModel(2, longRetry1, 1.5, 5), baseS, 84500); // retry succeeds -> MUST repaint clean base without static title!
+        assert.strictEqual(r._marqueeGpu.visible, true, 'marquee must reveal on retry in render()');
+        const fbAfterRetryRender = Buffer.from(fakeCr.fbByRef.get(rwRef));
+        assert(alphaDiff(fbAfterFailRender, fbAfterRetryRender) > 100, 'render() retry MUST clear static fallback title from right_widget base');
+
+        // Path B: renderMediaFast() marquee refusal -> fallback static -> next renderMediaFast() retry -> must clear static title
+        fakeCr.failNextPixels = true;
+        fakeCr.failNextPixelsRef = r._marqueeGpu.assetRef;
+        r.renderMediaFast(mkModel(2, longRetry2, 2.0, 6).telemetry.media, baseS, 85000);
+        assert.strictEqual(r._marqueeGpu.visible, false, 'renderMediaFast marquee must stay hidden on asset failure');
+        const fbAfterFailFast = Buffer.from(fakeCr.fbByRef.get(rwRef));
+        r.renderMediaFast(mkModel(2, longRetry2, 2.2, 6).telemetry.media, baseS, 85200);
+        assert.strictEqual(r._marqueeGpu.visible, true, 'renderMediaFast marquee must reveal on retry');
+        const fbAfterRetryFast = Buffer.from(fakeCr.fbByRef.get(rwRef));
+        assert(alphaDiff(fbAfterFailFast, fbAfterRetryFast) > 100, 'renderMediaFast() retry MUST clear static fallback title from right_widget base');
+
+        // 4h. T073 P1-2: off -> media with rw_media pixels=false MUST keep media_remain & media_prog hidden, then recover!
+        r.render(mkModel(1, 'Short', 10, 7), baseS, 86000); // off
+        fakeCr.failNextPixels = true;
+        fakeCr.failNextPixelsRef = rwRef;
+        r.render(mkModel(2, 'Short', 11, 7), baseS, 86200); // rw_media rejected
+        assert.strictEqual(r._rwDeliveredPage, 'off', 'rejected off->media must keep delivered=off');
+        assert.strictEqual(r.layers.rw_media.visible, false, 'rejected rw_media must stay hidden');
+        const remainSlotAfterRefuse = r._gpuTextSlots && r._gpuTextSlots.media_remain;
+        assert.strictEqual(Boolean(remainSlotAfterRefuse && remainSlotAfterRefuse.visible), false, 'rejected rw_media must NOT show orphan media_remain');
+        assert.strictEqual(Boolean(r._mediaProgGpu && r._mediaProgGpu.visible), false, 'rejected rw_media must NOT show orphan media_prog');
+        // Next frame succeeds -> rw_media and media_remain recover cleanly
+        r.render(mkModel(2, 'Short', 12, 7), baseS, 86400);
+        assert.strictEqual(r._rwDeliveredPage, 'media');
+        assert.strictEqual(r.layers.rw_media.visible, true);
+
+        // 4i. T073: renderMediaFast toggling mediaBackdrop off -> on then switching to trip MUST hide rw_backdrop & leave 0 alpha ghost residual!
+        const bdOffS = Object.assign({}, baseS, { mediaBackdrop: false });
+        const bdOnS = Object.assign({}, baseS, { mediaBackdrop: true });
+        r.render(mkModel(2, 'Short', 13, 7), bdOffS, 87000);
+        r.renderMediaFast(mkModel(2, 'Short', 14, 7).telemetry.media, bdOnS, 87200);
+        assert.strictEqual(r.layers.rw_backdrop.visible, true, 'renderMediaFast backdrop toggle on must show rw_backdrop');
+        r.render(mkModel(3, 'Short', 15, 7), bdOnS, 87400); // trip
+        assert.strictEqual(r.layers.rw_backdrop.visible, false, 'switching to trip must hide rw_backdrop');
+        assert.strictEqual(r.layers.rw_media.visible, false, 'switching to trip must hide rw_media');
+        assert.strictEqual(r.layers.rw_trip.visible, true, 'switching to trip must show rw_trip');
+        const fbTripAfterBd = fakeCr.fbByRef.get(r.layers.rw_trip.ref);
+        const cvTripAfterBd = Buffer.from(r.layers.rw_trip.cv.d.buffer, r.layers.rw_trip.cv.d.byteOffset, r.layers.rw_trip.cv.d.length);
+        assert.strictEqual(alphaDiff(fbTripAfterBd, cvTripAfterBd), 0, 'renderMediaFast backdrop toggle + trip switch must have 0 alpha ghost residual');
+
+        // 4j. T073 Diag: rwHistory records backdrop & viaDrain
+        const rwHist = r.lastSummary && r.lastSummary.rwDiag && r.lastSummary.rwDiag.history;
+        assert(Array.isArray(rwHist) && rwHist.length > 0 && typeof rwHist[rwHist.length - 1].backdrop === 'boolean' && typeof rwHist[rwHist.length - 1].viaDrain === 'boolean', 'rwHistory must include backdrop and viaDrain booleans');
+        r.close();
+
+        // 5. M5-5 + T073 P1-1: Late-arrival cover overwrite (>7.1s) BOTH when overwritten before 1st check AND when 1st check still reads old image!
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-c057-'));
+        try {
+            const zlibC057 = require('zlib');
+            const makeTinyPngC057 = (r, g, b) => {
+                const crcTbl = new Uint32Array(256);
+                for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1); crcTbl[n] = c >>> 0; }
+                const crc32 = (buf) => { let c = 0xffffffff; for (let i = 0; i < buf.length; i++) c = crcTbl[(c ^ buf[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+                const chunk = (type, data) => {
+                    const b = Buffer.alloc(12 + data.length);
+                    b.writeUInt32BE(data.length, 0); b.write(type, 4, 4, 'ascii'); data.copy(b, 8);
+                    b.writeUInt32BE(crc32(b.slice(4, 8 + data.length)), 8 + data.length);
+                    return b;
+                };
+                const ihdr = Buffer.alloc(13);
+                ihdr.writeUInt32BE(2, 0); ihdr.writeUInt32BE(2, 4); ihdr[8] = 8; ihdr[9] = 2;
+                const raw = Buffer.from([0, r, g, b, r, g, b, 0, r, g, b, r, g, b]);
+                return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlibC057.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+            };
+            const covPath = path.join(tmpDir, 'carplay_cover.png');
+            const pngRed = makeTinyPngC057(220, 20, 20);
+            const pngGreen = makeTinyPngC057(20, 220, 40);
+            fs.writeFileSync(covPath, pngRed);
+
+            const mt = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+            mt.feedMediaPlayerState({ playerState: 1 }, 1000, 'CarPlayMedia');
+            mt.feedMediaPlayerMetadata([{ key: 3, value: 'Track 1' }, { key: 5, value: 'Same Artist' }, { key: 7, value: 'Album 1' }, { key: 16, value: covPath }], 1000, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 120));
+            assert.strictEqual(mt.coverRev, 1, 'initial red cover must load (rev=1)');
+
+            // Round 2 (harder T073 case): first guard check still reads old red PNG -> guard MUST stay armed -> later overwrite to green MUST update to rev=2!
+            mt.feedMediaPlayerMetadata([{ key: 3, value: 'Track 2' }, { key: 5, value: 'Same Artist' }, { key: 7, value: 'Album 2' }, { key: 16, value: covPath }], 2000, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 80));
+            mt._lastTrackChangeAt = Date.now() - 7200;
+            mt.feedMediaPlayerMetadata([{ key: 3, value: 'Track 2 Lyric 1' }, { key: 5, value: 'Same Artist' }, { key: 7, value: 'Album 2' }, { key: 16, value: covPath }], 9200, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 80));
+            assert.strictEqual(mt._coverPending, false, 'after >=7s unchanged_stale, intensive _coverPending must stop');
+            assert.ok(mt._staleCoverGuard, 'late-arrival stat guard must be armed');
+            // 1st guard check at +1.2s while file is STILL old red PNG
+            mt.feedMediaPlayerMetadata([{ key: 3, value: 'Track 2 Lyric 2' }, { key: 5, value: 'Same Artist' }, { key: 7, value: 'Album 2' }, { key: 16, value: covPath }], mt._staleCoverGuard.armedAt + 1200, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 120));
+            assert.strictEqual(mt.coverRev, 1, 'old red PNG on 1st guard check must keep rev=1');
+            assert.ok(mt._staleCoverGuard, '1st guard check hitting still-old image MUST keep _staleCoverGuard armed!');
+            // Now overwrite file with green PNG and check +3.2s later (no manual baseStat tampering!)
+            fs.writeFileSync(covPath, pngGreen);
+            mt.feedMediaPlayerMetadata([{ key: 3, value: 'Track 2 Lyric 3' }, { key: 5, value: 'Same Artist' }, { key: 7, value: 'Album 2' }, { key: 16, value: covPath }], mt._staleCoverGuard.lastStatAt + 3200, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 150));
+            assert.strictEqual(mt.coverRev, 2, 'subsequent overwrite after stale 1st guard check MUST update cover to rev=2');
+            assert.strictEqual(mt._staleCoverGuard, null, 'stat guard must clear after genuinely new cover commits');
+            // Sleep cancels any active guard
+            mt._enterStaleCoverGuard('CarPlayMedia', Date.now(), covPath);
+            assert.ok(mt._staleCoverGuard, 'guard armed before sleep');
+            mt.onVehicleSleep();
+            assert.strictEqual(mt._staleCoverGuard, null, 'onVehicleSleep must cancel stale cover guard and timer');
+            mt.stop();
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+
+        // 6. T073 P2-1: BC primary-channel suppression (669/888/1200/1300/1706ms), secondary-only primary confirmation, real double-click, HBA, long press, silent takeover & raw downAt/upAt
+        for (const delayMs of [669, 888, 1200, 1300, 1706]) {
+            const mtBc = new MediaTracker();
+            mtBc.feedStalk({ operationColumnStalks: 0 }, 1000, 'isc');
+            mtBc.feedStalk({ operationColumnStalks: 16 }, 1000, 'isc_complete');
+            mtBc.feedStalk({ operationColumnStalks: 64 }, 1100, 'isc');
+            assert.strictEqual(mtBc.feedStalk({ operationColumnStalks: 0 }, 1200, 'isc'), true, 'primary isc click accepted');
+            mtBc.feedStalk({ operationColumnStalks: 80 }, 1100 + delayMs, 'isc_complete');
+            assert.strictEqual(mtBc.feedStalk({ operationColumnStalks: 16 }, 1200 + delayMs, 'isc_complete'), false, 'secondary replica at +' + delayMs + 'ms must be suppressed while primary is active');
+            assert.strictEqual(mtBc.bcStep, 1, 'bcStep must stay 1 for delay ' + delayMs);
+        }
+        // Only secondary (isc_complete) clicks while isc only sent rest -> isc_complete becomes primary & updates _bcPrimaryClickAt
+        const mtSecOnly = new MediaTracker();
+        mtSecOnly.feedStalk({ operationColumnStalks: 0 }, 1000, 'isc');
+        mtSecOnly.feedStalk({ operationColumnStalks: 16 }, 1000, 'isc_complete');
+        mtSecOnly.feedStalk({ operationColumnStalks: 80 }, 1100, 'isc_complete');
+        assert.strictEqual(mtSecOnly.feedStalk({ operationColumnStalks: 16 }, 1200, 'isc_complete'), true, 'secondary-only click accepted');
+        assert.strictEqual(mtSecOnly._bcPrimaryChannel, 'isc_complete', 'secondary-only real BC edge must confirm as primary');
+        assert.strictEqual(mtSecOnly._bcPrimaryClickAt, 1200, '_bcPrimaryClickAt must update on confirmed primary');
+        // Real rapid double-click on same primary (>=160ms) accepted
+        mtSecOnly.feedStalk({ operationColumnStalks: 80 }, 1350, 'isc_complete');
+        assert.strictEqual(mtSecOnly.feedStalk({ operationColumnStalks: 16 }, 1450, 'isc_complete'), true, 'real rapid double-click on same primary accepted');
+        // HBA and long press (>1200ms) ignored
+        mtSecOnly.feedStalk({ operationColumnStalks: 80, statusPushButtonMainBeamAssistant: 'PRESSED' }, 2000, 'isc_complete');
+        assert.strictEqual(mtSecOnly.feedStalk({ operationColumnStalks: 16 }, 2080, 'isc_complete'), false, 'HBA press must be ignored');
+        mtSecOnly.feedStalk({ operationColumnStalks: 80 }, 3000, 'isc_complete');
+        assert.strictEqual(mtSecOnly.feedStalk({ operationColumnStalks: 16 }, 4400, 'isc_complete'), false, 'long press >1200ms must be ignored');
+        // Silent primary >10s -> backup takes over and re-baselines cleanly
+        assert.strictEqual(mtSecOnly.feedStalk({ operationColumnStalks: 64 }, 16000, 'isc'), false, 'silent primary takeover re-baselines');
+        assert.strictEqual(mtSecOnly._bcPrimaryChannel, 'isc', 'isc promoted after primary silent >10s');
+        assert.strictEqual(mtSecOnly.feedStalk({ operationColumnStalks: 0 }, 16100, 'isc'), true, 'release after takeover press fires cleanly');
+        const diagRing = mtSecOnly.getBcDiag();
+        assert(diagRing.some((e) => e.accepted && e.downAt > 0 && e.upAt >= e.downAt && e.heldMs >= 0), 'bcDiag must record raw downAt, upAt, heldMs');
+
+        // 7. T074 P1: 8 font slots full OR font/text refused MUST settle to 0 repaints & 0 uploads on static frames, partial on countdown, and recover when freed/resized/reconnected
+        const fakeCrF = new FakeCrC057();
+        const rF = new OverlayRenderer({
+            ClusterRender: function () { return fakeCrF; },
+            allowPanel: true,
+            log: { info() {}, warn() {}, error() {}, debug() {} },
+        });
+        rF.connect();
+        fakeCrF.emit('ready');
+        const fullSlotS = Object.assign({}, baseS, {
+            mediaBackdrop: false,
+            belowSpeedLine1: 'odometer',
+            gearDisplay: 'next_to_d',
+            cornerRightDisplay: 'soc12',
+            clusterSpeedOverlay: 'on',
+        });
+        const fullSlotM = (bcStep, elapsedSec) => {
+            const m = mkModel(bcStep, 'Song', elapsedSec, 1);
+            m.telemetry.speedKmh = 60;
+            m.telemetry.gear = 4;
+            m.telemetry.stage = 'D';
+            m.telemetry.odoKm = 54321;
+            m.telemetry.soc12 = 72;
+            return m;
+        };
+        rF.render(fullSlotM(0, 3), fullSlotS, 1000); // tpms
+        rF.render(fullSlotM(2, 3), fullSlotS, 1200); // media (8 font slots full -> media_remain must fall back cleanly to CPU)
+        assert.strictEqual(rF._activeGpuFontCount(), 8, '8 GPU font slots must be full');
+        const rwRefF = rF.layers.rw_media.ref;
+        let paintCalls = 0;
+        const origPaintMedia = rF._paintRightMedia.bind(rF);
+        rF._paintRightMedia = function () { paintCalls++; return origPaintMedia.apply(this, arguments); };
+        fakeCrF.pixelCalls = [];
+        for (let k = 0; k < 20; k++) {
+            rF.render(fullSlotM(2, 3), fullSlotS, 1400 + k * 250);
+            rF.renderMediaFast(fullSlotM(2, 3).telemetry.media, fullSlotS, 1500 + k * 250);
+        }
+        assert.strictEqual(paintCalls, 0, '8 font slots full: 20 static render+fast frames must do 0 _paintRightMedia');
+        assert.strictEqual(fakeCrF.pixelCalls.filter((c) => c.ref === rwRefF).length, 0, '8 font slots full: 20 static frames must do 0 right_widget uploads');
+        // Countdown tick while 8 slots full -> partial update only (0 full _paintRightMedia!)
+        rF.render(fullSlotM(2, 4), fullSlotS, 7000);
+        assert.strictEqual(paintCalls, 0, 'countdown tick on CPU fallback must use partial upload, 0 full _paintRightMedia');
+        const tickBytes = fakeCrF.pixelCalls.filter((c) => c.ref === rwRefF).reduce((s, c) => s + c.len, 0);
+        assert(tickBytes > 0 && tickBytes < 16000, 'countdown partial upload must be small (<16KB), got ' + tickBytes);
+        // Free font slots (disable gear & belowSpeedLine1) -> frame 1 hides them, frame 2 reclaims fonts & recovers media_remain to GPU!
+        const freedS = Object.assign({}, fullSlotS, { gearDisplay: 'off', belowSpeedLine1: 'off' });
+        rF.render(fullSlotM(2, 5), freedS, 8000);
+        rF.render(fullSlotM(2, 5), freedS, 8100);
+        assert.ok(rF._gpuTexts && rF._gpuTexts.media_remain && rF._gpuTexts.media_remain.visible, 'freeing font slots must recover media_remain to GPU');
+        // Font ref refused -> settles to 0 static repaints/uploads; size change (mediaShowAlbum=true -> 20px) recovers to GPU!
+        const remFontKey = rF._gpuTexts.media_remain.fontKey;
+        const remFontRef = rF._gpuFonts[remFontKey].fontRef;
+        fakeCrF.emit('refused', 'font', remFontRef, 'limit');
+        rF.render(fullSlotM(2, 5), freedS, 8200); // settle fallback
+        paintCalls = 0;
+        fakeCrF.pixelCalls = [];
+        for (let k = 0; k < 20; k++) {
+            rF.render(fullSlotM(2, 5), freedS, 8400 + k * 250);
+            rF.renderMediaFast(fullSlotM(2, 5).telemetry.media, freedS, 8500 + k * 250);
+        }
+        assert.strictEqual(paintCalls, 0, 'font refused: 20 static render+fast frames must do 0 _paintRightMedia');
+        assert.strictEqual(fakeCrF.pixelCalls.filter((c) => c.ref === rwRefF).length, 0, 'font refused: 20 static frames must do 0 right_widget uploads');
+        const albS = Object.assign({}, freedS, { mediaShowAlbum: true });
+        const albM = fullSlotM(2, 6);
+        albM.telemetry.media.album = 'Album A';
+        rF.render(albM, albS, 14000);
+        assert.ok(rF._gpuTexts && rF._gpuTexts.media_remain && rF._gpuTexts.media_remain.visible, 'font size change (21->20) must recover media_remain to GPU');
+        rF.close();
+
+        // 8. T074 P2: Sleep epoch invalidates in-flight MP query + wake-up bounded same-track recheck catches overwrite during sleep
+        const tmpDirSlp = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-t074-slp-'));
+        try {
+            const zlibSlp = require('zlib');
+            const mkPngSlp = (r, g, b) => {
+                const crcTbl = new Uint32Array(256);
+                for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1); crcTbl[n] = c >>> 0; }
+                const crc32 = (buf) => { let c = 0xffffffff; for (let i = 0; i < buf.length; i++) c = crcTbl[(c ^ buf[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+                const chunk = (type, data) => {
+                    const b = Buffer.alloc(12 + data.length);
+                    b.writeUInt32BE(data.length, 0); b.write(type, 4, 4, 'ascii'); data.copy(b, 8);
+                    b.writeUInt32BE(crc32(b.slice(4, 8 + data.length)), 8 + data.length);
+                    return b;
+                };
+                const ihdr = Buffer.alloc(13);
+                ihdr.writeUInt32BE(2, 0); ihdr.writeUInt32BE(2, 4); ihdr[8] = 8; ihdr[9] = 2;
+                const raw = Buffer.from([0, r, g, b, r, g, b, 0, r, g, b, r, g, b]);
+                return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlibSlp.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+            };
+            const covPathS = path.join(tmpDirSlp, 'sleep_cover.png');
+            fs.writeFileSync(covPathS, mkPngSlp(220, 20, 20));
+            const mtS = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+            let heldResolve = null;
+            mtS._mpSubs = [{ inst: 'CarPlayMedia', sub: { proxy: { getValue: () => new Promise((res) => { heldResolve = res; }) } } }];
+            mtS.feedMediaPlayerState({ playerState: 1 }, 1000, 'CarPlayMedia');
+            mtS.feedMediaPlayerMetadata([{ key: 3, value: 'Track 1' }, { key: 5, value: 'Artist' }, { key: 7, value: 'Alb 1' }, { key: 16, value: covPathS }], 1000, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 120));
+            assert.strictEqual(mtS.coverRev, 1);
+            // Track 2 -> triggers in-flight MP query
+            mtS.feedMediaPlayerMetadata([{ key: 3, value: 'Track 2' }, { key: 5, value: 'Artist' }, { key: 7, value: 'Alb 2' }, { key: 16, value: covPathS }], 2000, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 60));
+            mtS._queryCoverArtNow('s4_5000', null, null);
+            assert.ok(typeof heldResolve === 'function', 'MP query must be in-flight');
+            const seqBeforeSleep = mtS._coverFileSeq;
+            mtS.setVehicleSleeping(true);
+            mtS.setVehicleSleeping(true); // repeat tick is a no-op
+            heldResolve([{ key: 3, value: 'Track 2' }, { key: 5, value: 'Artist' }, { key: 7, value: 'Alb 2' }, { key: 16, value: covPathS }]);
+            await new Promise((res) => setTimeout(res, 80));
+            assert.strictEqual(mtS._coverFileSeq, seqBeforeSleep + 1, 'late MP resolve after sleep must NOT trigger extra _loadCoverFile');
+            assert.strictEqual(mtS._staleCoverGuard, null, 'late MP resolve after sleep must NOT re-arm guard');
+            assert.ok(mtS._sleepResumeGuard, 'sleep must snapshot interrupted same-track guard intent');
+            // Overwrite file during sleep -> wake up -> same-track lyric push MUST catch green cover (rev=2)!
+            fs.writeFileSync(covPathS, mkPngSlp(20, 220, 40));
+            mtS.setVehicleSleeping(false);
+            assert.ok(mtS._staleCoverGuard, 'wake-up must arm bounded recheck guard for interrupted same track');
+            mtS.feedMediaPlayerMetadata([{ key: 3, value: 'Track 2 Lyric' }, { key: 5, value: 'Artist' }, { key: 7, value: 'Alb 2' }, { key: 16, value: covPathS }], Date.now() + 100, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 150));
+            assert.strictEqual(mtS.coverRev, 2, 'wake-up bounded recheck must update cover overwritten during sleep');
+            mtS.stop();
+
+            // 8b. T075 P2-1: Early sleep while _coverPending -> wake-up hands off cleanly (no per-lyric read storm, no 8-check overwrite across >7s!)
+            fs.writeFileSync(covPathS, mkPngSlp(220, 20, 20));
+            const mtEarly = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+            mtEarly.feedMediaPlayerState({ playerState: 1 }, 1000, 'CarPlayMedia');
+            mtEarly.feedMediaPlayerMetadata([{ key: 3, value: 'T1' }, { key: 5, value: 'Art' }, { key: 7, value: 'A1' }, { key: 16, value: covPathS }], 1000, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 120));
+            assert.strictEqual(mtEarly.coverRev, 1);
+            // Track 2 change -> sleep immediately while _coverPending is still true & simulate >7s elapsed
+            mtEarly.feedMediaPlayerMetadata([{ key: 3, value: 'T2' }, { key: 5, value: 'Art' }, { key: 7, value: 'A2' }, { key: 16, value: covPathS }], 2000, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 60));
+            assert.strictEqual(mtEarly._coverPending, true);
+            mtEarly.setVehicleSleeping(true);
+            mtEarly._lastTrackChangeAt = Date.now() - 8000;
+            mtEarly.setVehicleSleeping(false);
+            assert.strictEqual(mtEarly._coverPending, false, 'wake-up handoff must clear _coverPending');
+            assert.strictEqual(mtEarly._prevCoverIdBeforeTrackChange, '', 'wake-up handoff must clear _prevCoverIdBeforeTrackChange');
+            assert.ok(mtEarly._staleCoverGuard && mtEarly._staleCoverGuard.maxChecks === 3, 'wake-up guard must keep maxChecks=3');
+            const fseqWake = mtEarly._coverFileSeq;
+            const tWake = Date.now();
+            for (let li = 0; li < 8; li++) {
+                mtEarly.feedMediaPlayerMetadata([{ key: 3, value: 'T2 Lyric ' + li }, { key: 5, value: 'Art' }, { key: 7, value: 'A2' }, { key: 16, value: covPathS }], tWake + li * 250, 'CarPlayMedia');
+                await new Promise((res) => setTimeout(res, 30));
+            }
+            assert(mtEarly._coverFileSeq - fseqWake <= 1, '8 rapid lyrics after early-sleep wake must do at most 1 bounded read, got ' + (mtEarly._coverFileSeq - fseqWake));
+            assert.ok(mtEarly._staleCoverGuard && mtEarly._staleCoverGuard.maxChecks === 3 && mtEarly._staleCoverGuard.checksDone === 1, 'cross-7s first stale check must preserve maxChecks=3 & checksDone=1');
+            // Subsequent overwrite after 3.2s updates cleanly to rev=2
+            fs.writeFileSync(covPathS, mkPngSlp(20, 220, 40));
+            mtEarly.feedMediaPlayerMetadata([{ key: 3, value: 'T2 Lyric 9' }, { key: 5, value: 'Art' }, { key: 7, value: 'A2' }, { key: 16, value: covPathS }], mtEarly._staleCoverGuard.lastStatAt + 3200, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 150));
+            assert.strictEqual(mtEarly.coverRev, 2, 'subsequent overwrite after stale wake check must update to rev=2');
+            assert.strictEqual(mtEarly._staleCoverGuard, null);
+            mtEarly.stop();
+
+            // 8c. T075 P2-2a: refresh() cross-sleep late MP reply MUST NOT overwrite newer Track C
+            const mtRef = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+            let heldRefreshMp = null;
+            mtRef._mpSubs = [{
+                inst: 'CarPlayMedia',
+                sub: {
+                    proxy: {
+                        getValue: (k) => (k === 'currentItemMetadata'
+                            ? new Promise((res) => { heldRefreshMp = res; })
+                            : Promise.resolve(null)),
+                    },
+                },
+            }];
+            mtRef.feedMediaPlayerState({ playerState: 1 }, 1000, 'CarPlayMedia');
+            mtRef.refresh();
+            assert.ok(typeof heldRefreshMp === 'function', 'refresh MP query must be in-flight');
+            mtRef.setVehicleSleeping(true);
+            mtRef.setVehicleSleeping(false);
+            mtRef.feedMediaPlayerMetadata([{ key: 3, value: 'Track C' }, { key: 5, value: 'ArtC' }, { key: 7, value: 'AlbC' }, { key: 16, value: covPathS }], 3000, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 100));
+            const genC = mtRef._trackGen;
+            heldRefreshMp([{ key: 3, value: 'Track A Stale' }, { key: 5, value: 'ArtA' }, { key: 7, value: 'AlbA' }, { key: 16, value: covPathS }]);
+            await new Promise((res) => setTimeout(res, 60));
+            assert.strictEqual(mtRef._mpInstances.CarPlayMedia.meta.title, 'Track C', 'late pre-sleep refresh() reply must NOT overwrite Track C');
+            assert.strictEqual(mtRef._trackGen, genC, 'late pre-sleep refresh() reply must NOT advance _trackGen');
+            mtRef.stop();
+
+            // 8d. T075 P2-2b: Inline cover (key 18) cache-hit & cache-miss blocked during sleep, latest Track C restored on wake with zero pushes!
+            const pngRedIn = mkPngSlp(220, 20, 20);
+            const pngGreenIn = mkPngSlp(20, 220, 40);
+            const pngBlueIn = mkPngSlp(30, 80, 230);
+            const mtIn = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+            mtIn.feedMediaPlayerState({ playerState: 1 }, 1000, 'CarPlayMedia');
+            mtIn.feedMediaPlayerMetadata([{ key: 3, value: 'A' }, { key: 5, value: 'Art' }, { key: 7, value: 'AlbA' }, { key: 18, value: pngRedIn }], 1000, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 120));
+            mtIn.feedMediaPlayerMetadata([{ key: 3, value: 'B' }, { key: 5, value: 'Art' }, { key: 7, value: 'AlbB' }, { key: 18, value: pngGreenIn }], 2000, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 120));
+            assert.strictEqual(mtIn.coverRev, 2, 'A & B cached (rev=2)');
+            const revBeforeSlp = mtIn.coverRev;
+            const decSeqBeforeSlp = mtIn._decodeSeq;
+            mtIn.setVehicleSleeping(true);
+            // Cached A arrives during sleep -> MUST NOT commit!
+            mtIn.feedMediaPlayerMetadata([{ key: 3, value: 'A' }, { key: 5, value: 'Art' }, { key: 7, value: 'AlbA' }, { key: 18, value: pngRedIn }], 3000, 'CarPlayMedia');
+            assert.strictEqual(mtIn.coverRev, revBeforeSlp, 'cached inline cover during sleep must NOT commit');
+            // Uncached C blue arrives during sleep -> MUST NOT launch decode while sleeping!
+            mtIn.feedMediaPlayerMetadata([{ key: 3, value: 'C' }, { key: 5, value: 'Art' }, { key: 7, value: 'AlbC' }, { key: 18, value: pngBlueIn }], 4000, 'CarPlayMedia');
+            assert.strictEqual(mtIn._decodeSeq, decSeqBeforeSlp + 1, 'uncached inline cover during sleep must NOT launch decode job');
+            assert.strictEqual(mtIn.coverRev, revBeforeSlp, 'uncached inline cover during sleep must NOT commit');
+            // Wake up with NO new pushes -> Track C blue cover restores cleanly!
+            mtIn.setVehicleSleeping(false);
+            await new Promise((res) => setTimeout(res, 150));
+            assert.strictEqual(mtIn.coverRev, revBeforeSlp + 1, 'wake-up must restore latest deferred inline cover C');
+            assert.strictEqual(mtIn._mpInstances.CarPlayMedia.meta.title, 'C');
+            const pxC = mtIn.cover && (mtIn.cover.d || mtIn.cover.rgba);
+            assert.ok(pxC && pxC[2] > 180 && pxC[0] < 80, 'restored cover must be C blue, not A red');
+            mtIn.stop();
+
+            // 8e. T076/T078: During-sleep file track change (SDMW) + during-sleep new USB file + PAUSED->PLAYING cache sleep guard + CarPlay->no-meta USB zero wasted decode
+            fs.writeFileSync(covPathS, pngRedIn);
+            const mtSdmw = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+            mtSdmw.feedMediaPlayerState({ playerState: 1 }, 1000, 'CarPlayMedia');
+            mtSdmw.feedMediaPlayerMetadata([{ key: 3, value: 'A' }, { key: 5, value: 'Art' }, { key: 7, value: 'AlbA' }, { key: 16, value: covPathS }], 1000, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 120));
+            assert.strictEqual(mtSdmw.coverRev, 1);
+            mtSdmw.setVehicleSleeping(true);
+            fs.writeFileSync(covPathS, pngGreenIn);
+            mtSdmw.feedMediaPlayerMetadata([{ key: 3, value: 'B' }, { key: 5, value: 'Art' }, { key: 7, value: 'AlbB' }, { key: 16, value: covPathS }], 2000, 'CarPlayMedia');
+            mtSdmw.setVehicleSleeping(false); // NO repeated metadata push!
+            await new Promise((res) => setTimeout(res, 150));
+            const snapSdmw = mtSdmw.snapshot(Date.now());
+            assert.strictEqual(snapSdmw.title, 'B');
+            assert.strictEqual(mtSdmw.coverRev, 2, 'SDMW during-sleep file track change must recover green cover on wake with zero extra pushes');
+            assert.ok(mtSdmw.cover && mtSdmw.cover.d && mtSdmw.cover.d[1] > 180, 'SDMW recovered cover must be green');
+            mtSdmw.stop();
+
+            // During-sleep new USB file
+            const mtUsbSlp = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+            mtUsbSlp.setVehicleSleeping(true);
+            mtUsbSlp.feedMediaPlayerState({ playerState: 1 }, 1000, 'UsbFrontA');
+            mtUsbSlp.feedMediaPlayerMetadata([{ key: 3, value: 'USB B' }, { key: 5, value: 'ArtU' }, { key: 7, value: 'AlbU' }, { key: 16, value: covPathS }], 1000, 'UsbFrontA');
+            assert.strictEqual(mtUsbSlp.cover, null, 'USB file must not load while sleeping');
+            mtUsbSlp.setVehicleSleeping(false);
+            await new Promise((res) => setTimeout(res, 150));
+            assert.ok(mtUsbSlp.cover && mtUsbSlp.cover.d && mtUsbSlp.cover.d[1] > 180, 'USB file arriving during sleep must load on wake without extra push');
+            mtUsbSlp.stop();
+
+            // Sleep PAUSED -> A(key 18 cached) -> PLAYING must NOT commit during sleep, and recovers on wake
+            const mtPause = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+            mtPause.feedMediaPlayerState({ playerState: 1 }, 1000, 'CarPlayMedia');
+            mtPause.feedMediaPlayerMetadata([{ key: 3, value: 'A' }, { key: 5, value: 'Art' }, { key: 7, value: 'AlbA' }, { key: 18, value: pngRedIn }], 1000, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 120));
+            mtPause.feedMediaPlayerMetadata([{ key: 3, value: 'B' }, { key: 5, value: 'Art' }, { key: 7, value: 'AlbB' }, { key: 18, value: pngGreenIn }], 2000, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 120));
+            assert.strictEqual(mtPause.coverRev, 2);
+            mtPause.setVehicleSleeping(true);
+            mtPause.feedMediaPlayerState({ playerState: 2 }, 3000, 'CarPlayMedia'); // PAUSED
+            mtPause.feedMediaPlayerMetadata([{ key: 3, value: 'A' }, { key: 5, value: 'Art' }, { key: 7, value: 'AlbA' }, { key: 18, value: pngRedIn }], 3100, 'CarPlayMedia');
+            mtPause.feedMediaPlayerState({ playerState: 1 }, 3200, 'CarPlayMedia'); // PLAYING
+            assert.strictEqual(mtPause.coverRev, 2, 'PAUSED->A->PLAYING during sleep must NOT commit cached cover while sleeping');
+            mtPause.setVehicleSleeping(false);
+            await new Promise((res) => setTimeout(res, 80));
+            assert.strictEqual(mtPause.coverRev, 3, 'wake-up must commit cached A cover');
+            assert.ok(mtPause.cover && mtPause.cover.d && mtPause.cover.d[0] > 180, 'wake-up cover must be A red');
+            mtPause.stop();
+
+            // Sleep CarPlay(C inline) -> USB1(PLAYING, no meta) must NOT wastefully decode old CarPlay C on wake
+            const mtNoMeta = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+            mtNoMeta.feedMediaPlayerState({ playerState: 1 }, 1000, 'CarPlayMedia');
+            mtNoMeta.feedMediaPlayerMetadata([{ key: 3, value: 'A' }, { key: 5, value: 'Art' }, { key: 7, value: 'AlbA' }, { key: 18, value: pngRedIn }], 1000, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 120));
+            mtNoMeta.setVehicleSleeping(true);
+            mtNoMeta.feedMediaPlayerMetadata([{ key: 3, value: 'C' }, { key: 5, value: 'Art' }, { key: 7, value: 'AlbC' }, { key: 18, value: pngBlueIn }], 2000, 'CarPlayMedia');
+            mtNoMeta.feedMediaPlayerState({ playerState: 2 }, 2100, 'CarPlayMedia');
+            mtNoMeta.feedMediaPlayerState({ playerState: 1 }, 2200, 'UsbFrontA'); // no meta!
+            const decBeforeWakeNoMeta = mtNoMeta._decodeSeq;
+            mtNoMeta.setVehicleSleeping(false);
+            await new Promise((res) => setTimeout(res, 100));
+            assert.strictEqual(mtNoMeta._decodeSeq, decBeforeWakeNoMeta, 'CarPlay->no-meta USB wake must NOT decode stale CarPlay C');
+            assert.strictEqual(mtNoMeta.cover, null);
+            mtNoMeta.stop();
+
+            // 8f. T079: HMI-paused takeover & MP-HMI supplement during sleep restore green cover on wake, plus USB-late arms bounded guard
+            const mtHmiP = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+            mtHmiP.feedMediaPlayerState({ playerState: 1 }, 1000, 'CarPlayMedia');
+            mtHmiP.feedMediaPlayerMetadata([{ key: 3, value: 'A' }, { key: 5, value: 'Artist A' }, { key: 7, value: 'Album A' }, { key: 18, value: pngRedIn }], 1000, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 120));
+            mtHmiP.setVehicleSleeping(true);
+            mtHmiP.feedMediaPlayerState({ playerState: 2 }, 2000, 'CarPlayMedia');
+            mtHmiP.feedHmiMetadata({ firstLineText: 'B', firstLineType: 3, secondLineText: 'Artist B', secondLineType: 1, trackId: 2 }, 2100);
+            mtHmiP.feedHmiCoverArt({ coverArtId: 2, trackId: 2, totalSize: pngGreenIn.length, offset: 0, coverArt: pngGreenIn }, false);
+            mtHmiP.setVehicleSleeping(false);
+            await new Promise((res) => setTimeout(res, 120));
+            assert.ok(mtHmiP.cover && mtHmiP.cover.d && mtHmiP.cover.d[1] > 180, 'HMI-paused wake must restore HMI green cover');
+            mtHmiP.stop();
+
+            const mtMpHmi = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+            mtMpHmi.feedMediaPlayerState({ playerState: 1 }, 1000, 'CarPlayMedia');
+            mtMpHmi.feedMediaPlayerMetadata([{ key: 3, value: 'A' }, { key: 5, value: 'Artist A' }, { key: 7, value: 'Album A' }, { key: 18, value: pngRedIn }], 1000, 'CarPlayMedia');
+            await new Promise((res) => setTimeout(res, 120));
+            mtMpHmi.setVehicleSleeping(true);
+            mtMpHmi.feedMediaPlayerMetadata([{ key: 3, value: 'B' }, { key: 5, value: 'Artist B' }, { key: 7, value: 'Album B' }], 2000, 'CarPlayMedia');
+            mtMpHmi.feedHmiMetadata({ firstLineText: 'B', firstLineType: 3, secondLineText: 'Artist B', secondLineType: 1, trackId: 2 }, 2100);
+            mtMpHmi.feedHmiCoverArt({ coverArtId: 2, trackId: 2, totalSize: pngGreenIn.length, offset: 0, coverArt: pngGreenIn }, false);
+            mtMpHmi.setVehicleSleeping(false);
+            await new Promise((res) => setTimeout(res, 120));
+            assert.ok(mtMpHmi.cover && mtMpHmi.cover.d && mtMpHmi.cover.d[1] > 180, 'MP-HMI wake must restore matching HMI green cover');
+            mtMpHmi.stop();
+
+            // USB-late: file missing at wake -> arms bounded maxChecks=3 guard -> later file creation updates cleanly
+            const lateUsbPath = path.join(tmpDirSlp, 'late_usb_cover.png');
+            const mtUsbLate = new MediaTracker({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+            mtUsbLate.setVehicleSleeping(true);
+            mtUsbLate.feedMediaPlayerState({ playerState: 1 }, 1000, 'UsbFrontA');
+            mtUsbLate.feedMediaPlayerMetadata([{ key: 3, value: 'USB Late' }, { key: 5, value: 'ArtU' }, { key: 7, value: 'AlbU' }, { key: 16, value: lateUsbPath }], 1000, 'UsbFrontA');
+            mtUsbLate.setVehicleSleeping(false);
+            await new Promise((res) => setTimeout(res, 80));
+            assert.ok(mtUsbLate._staleCoverGuard && mtUsbLate._staleCoverGuard.maxChecks === 3, 'USB-late wake must arm bounded maxChecks=3 guard');
+            fs.writeFileSync(lateUsbPath, pngGreenIn);
+            mtUsbLate._checkStaleCoverGuard('UsbFrontA', lateUsbPath, mtUsbLate._staleCoverGuard.lastStatAt + 3100, true);
+            await new Promise((res) => setTimeout(res, 120));
+            assert.ok(mtUsbLate.cover && mtUsbLate.cover.d && mtUsbLate.cover.d[1] > 180, 'USB-late bounded guard must load green cover once file appears');
+            mtUsbLate.stop();
+        } finally {
+            fs.rmSync(tmpDirSlp, { recursive: true, force: true });
+        }
+
+        // 9. T074 P3: Real vendor ClusterRender sock drain lifecycle (attach, drain, detach on disconnect, reattach on reconnect, close detach)
+        const netMod = require('net');
+        const RealClusterRender = require(path.join(__dirname, '..', 'vendor', 'cauliflowermossgrape-idrive7-apps', 'apps', 'redline', 'cluster_render_client.js')).ClusterRender;
+        const origNetConnect = netMod.connect;
+        const createdSocks = [];
+        try {
+            netMod.connect = () => {
+                const sock = new EventEmitter();
+                sock.writableLength = 0;
+                sock.write = () => true;
+                sock.destroy = () => {};
+                createdSocks.push(sock);
+                return sock;
+            };
+            const rReal = new OverlayRenderer({
+                ClusterRender: RealClusterRender,
+                allowPanel: true,
+                log: { info() {}, warn() {}, error() {}, debug() {} },
+            });
+            rReal.connect();
+            assert.strictEqual(createdSocks.length, 1);
+            const s1 = createdSocks[0];
+            assert.strictEqual(s1.listenerCount('drain'), 2, 'sock1 must have client drain + OverlayRenderer drain listeners');
+            rReal.cr.blocked = true;
+            rReal._rwBlockedPending = true;
+            rReal._rwSawDrainSinceBlock = false;
+            s1.emit('drain');
+            assert.strictEqual(rReal._crDrainCount, 1, 'real sock1 drain must increment _crDrainCount');
+            assert.strictEqual(rReal._rwSawDrainSinceBlock, true, 'real sock1 drain must set _rwSawDrainSinceBlock');
+            // Simulate disconnect -> sock1 listener detached, late sock1 drain ignored!
+            rReal.cr.ready = true;
+            s1.emit('close');
+            assert.strictEqual(s1.listenerCount('drain'), 1, 'disconnected must detach OverlayRenderer drain listener from sock1');
+            s1.emit('drain');
+            assert.strictEqual(rReal._crDrainCount, 1, 'late drain on closed sock1 must NOT increment _crDrainCount');
+            // Simulate reconnect -> new sock2 attached and drains cleanly
+            if (rReal.cr.timer) { clearTimeout(rReal.cr.timer); rReal.cr.timer = null; }
+            rReal.cr._open();
+            assert.strictEqual(createdSocks.length, 2);
+            const s2 = createdSocks[1];
+            rReal.cr.emit('ready');
+            assert.strictEqual(s2.listenerCount('drain'), 2, 'reconnected sock2 must attach OverlayRenderer drain listener');
+            s2.emit('drain');
+            assert.strictEqual(rReal._crDrainCount, 2, 'sock2 drain must increment _crDrainCount');
+            rReal.close();
+            assert.strictEqual(s2.listenerCount('drain'), 1, 'close() must detach drain listener from sock2');
+        } finally {
+            netMod.connect = origNetConnect;
+        }
+    });
+
+    await test('C058-R1 Batch A: BcStateStore isolation, zero re-entrancy, 134x130 backdrop, 0 B visible_flip, disconnect drop & rw_aux reclaim', async () => {
+        const { BcStateStore } = require(path.join(APP_DIR, 'bc_state_store'));
+        const { OverlayRenderer } = require(path.join(APP_DIR, 'overlay_renderer'));
+        const { buildStockBackdrop } = require(path.join(APP_DIR, 'image_decode'));
+        const EventEmitter = require('events');
+
+        // 1. BcStateStore isolated file + debounced async atomic write + flushSync + zero settings.json touch
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-c058a-'));
+        try {
+            const store = new BcStateStore({ dataDir: tmpDir, debounceMs: 80 });
+            store.loadSync();
+            assert.strictEqual(store.getPage(0, false), '');
+            store.setPage(0, false, 'trip');
+            store.setPage(2, true, 'tpms');
+            assert.strictEqual(store.getPage(0, false), 'trip');
+            assert.strictEqual(store.getPage(2, true), 'tpms');
+            assert.strictEqual(store.setPage(0, false, 'trip'), false, 'unchanged page must be a no-op');
+            assert.strictEqual(store.setPage(0, false, 'charging'), false, 'temporary page must be rejected');
+            store.flushSync();
+            const reload = new BcStateStore({ dataDir: tmpDir });
+            reload.loadSync();
+            assert.strictEqual(reload.getPage(0, false), 'trip');
+            assert.strictEqual(reload.getPage(2, true), 'tpms');
+            assert.strictEqual(fs.existsSync(path.join(tmpDir, 'settings.json')), false, 'BcStateStore must never write settings.json');
+            store.stop();
+        } finally {
+            try { fs.unlinkSync(path.join(tmpDir, 'bc_last_page.json')); } catch (e) {}
+            try { fs.rmdirSync(tmpDir); } catch (e) {}
+        }
+
+        // 2. buildStockBackdrop 134x130 world-coordinate scaling matches 536x520 wing geometry
+        const cov = { id: 'cov1', w: 176, h: 176, d: Buffer.alloc(176 * 176 * 4) };
+        for (let i = 0; i < cov.d.length; i += 4) { cov.d[i] = 30; cov.d[i + 1] = 140; cov.d[i + 2] = 240; cov.d[i + 3] = 255; }
+        const bgSmall = buildStockBackdrop(cov, 134, 130, { ox: 1244, oy: 88, dispW: 536, dispH: 520, vx: 220, vy: 274 });
+        assert.strictEqual(bgSmall.length, 134 * 130 * 4, '134x130 backdrop must be 69680 bytes (68 KB)');
+        const midOff = (65 * 134 + 88) * 4;
+        assert(bgSmall[midOff + 3] > 0 && bgSmall[midOff + 2] > bgSmall[midOff], '134x130 backdrop must cover right wing with album tint');
+
+        // 3. Layer split: hot media -> trip -> tpms -> media is 0 B visible_flip, onStableBcPage non-reentrant,
+        //    disconnected drops hidden rw_* layers, rw_aux 61s reclaim drops via cr.drop
+        class C058FakeCR extends EventEmitter {
+            constructor() {
+                super();
+                this.nextRef = 1;
+                this.pixelCalls = [];
+                this.setCalls = [];
+                this.dropCalls = [];
+                this.imgCalls = [];
+                this.layers = new Map();
+                this.blocked = false;
+                this.ready = true;
+                this.hostLayers = true;
+                this.hostMask = true;
+                this.texts = false;
+            }
+            connect() { this.emit('ready'); }
+            close() {}
+            image(opts) {
+                const ref = this.nextRef++;
+                this.imgCalls.push(Object.assign({ ref }, opts));
+                this.layers.set(ref, { have: false, opts });
+                return ref;
+            }
+            effect() { return 0; }
+            set(ref, opts) { this.setCalls.push({ ref, opts: Object.assign({}, opts) }); }
+            drop(ref) { this.dropCalls.push(ref); this.layers.delete(ref); }
+            pixels(ref, rects, buf) {
+                const l = this.layers.get(ref);
+                if (l) l.have = true;
+                this.pixelCalls.push({ ref, bytes: buf.length, rects });
+                return true;
+            }
+        }
+        const cr = new C058FakeCR();
+        const r = new OverlayRenderer({ ClusterRender: function () { return cr; }, allowPanel: true });
+        r.connect();
+        let cbDepth = -1;
+        let cbPages = [];
+        r.onStableBcPage = (pg) => {
+            cbDepth = r._renderDepth;
+            cbPages.push(pg);
+        };
+        const mkM = (bcStep, charging) => ({
+            units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+            profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+            efficiency: { fuelLPer100km: 7.5, fuelBarLPer100km: 7.5 },
+            telemetry: {
+                speedKmh: 50, rpm: 1800, stage: 'D', gear: 3, oilTempC: 90, coolantTempC: 90,
+                media: { active: true, playing: true, title: 'Track One', artist: 'Artist', cover: cov, coverRev: 1, totalSec: 200, elapsedSec: 40, remainSec: 160, frac: 0.2, bcStep },
+                charging: charging ? { active: true, finishTimeText: '22:00', remainText: '1h', chargeKw: 3.6 } : { active: false },
+            },
+        });
+        const s = { enabled: true, displayTarget: 'cluster', mapHostMode: 'fullview_dials', widgetMedia: true, widgetTrip: true, widgetTpms: true, mediaBackdrop: true };
+
+        // Cold first paint for media, trip, tpms
+        r.render(mkM(0, false), s, 1000); // media
+        const bgImg = cr.imgCalls.find((c) => c.ref === r.layers.rw_backdrop.ref);
+        assert.strictEqual(bgImg.iw, 134, 'rw_backdrop must use 134px texture width');
+        assert.strictEqual(bgImg.ih, 130, 'rw_backdrop must use 130px texture height');
+        assert.strictEqual(bgImg.w, 536, 'rw_backdrop must GPU-upscale to 536px');
+        assert.strictEqual(bgImg.h, 520, 'rw_backdrop must GPU-upscale to 520px');
+        r.render(mkM(1, false), s, 1500); // trip
+        r.render(mkM(2, false), s, 2000); // tpms
+        assert.strictEqual(r.layers.rw_media.cv, r.layers.rw_trip.cv, 'rw_media and rw_trip must share 1 Canvas(432,408)');
+        assert.strictEqual(r.layers.rw_trip.cv, r.layers.rw_tpms.cv, 'rw_trip and rw_tpms must share 1 Canvas(432,408)');
+        assert.strictEqual(r.layers.rw_media.cv.w, 432);
+        assert.strictEqual(r.layers.rw_media.cv.h, 408);
+        assert.deepStrictEqual(cbPages, ['trip', 'tpms'], 'onStableBcPage must fire for each stable BC step');
+
+        // Hot roundtrip: tpms -> media -> trip -> tpms must upload 0 bytes (pure visible_flip!)
+        cr.pixelCalls.length = 0;
+        r.render(mkM(4, false), s, 2500); // media (hot)
+        r.render(mkM(5, false), s, 3000); // trip (hot)
+        r.render(mkM(6, false), s, 3500); // tpms (hot)
+        const rwRefs = new Set([r.layers.rw_backdrop.ref, r.layers.rw_media.ref, r.layers.rw_trip.ref, r.layers.rw_tpms.ref]);
+        const hotRwBytes = cr.pixelCalls.filter((c) => rwRefs.has(c.ref)).reduce((acc, c) => acc + c.bytes, 0);
+        assert.strictEqual(hotRwBytes, 0, 'hot media/trip/tpms BC switches must upload 0 bytes (visible_flip), got ' + hotRwBytes);
+        const hist = r.lastSummary.rwDiag.history;
+        assert.strictEqual(hist[hist.length - 1].switchMode, 'visible_flip', 'hot switch must record switchMode=visible_flip');
+        assert.strictEqual(hist[hist.length - 1].reentrant, false, 'switch must record reentrant=false');
+
+        // rw_aux 61s hidden reclaim drops via cr.drop while keeping rw_tpms hot
+        r.render(mkM(6, true), s, 4000); // charging -> rw_aux
+        assert.ok(r.layers.rw_aux && r.layers.rw_aux.visible, 'charging must render on rw_aux');
+        const auxRef = r.layers.rw_aux.ref;
+        r.render(mkM(6, false), s, 4500); // back to tpms
+        assert.strictEqual(r.layers.rw_aux.visible, false);
+        r.layers.rw_aux._hiddenSinceMs = 4500;
+        r._lastPrevBufReclaimAt = 0;
+        r._reclaimHiddenPrevBufs(66000); // +61.5s
+        assert.strictEqual(r.layers.rw_aux, undefined, 'rw_aux hidden >60s must be dropped');
+        assert.ok(cr.dropCalls.indexOf(auxRef) >= 0, 'rw_aux reclaim must call cr.drop');
+        assert.ok(r.layers.rw_media && r.layers.rw_media.prevBuf, 'rw_media must stay warm across rw_aux reclaim');
+
+        // disconnected drops all hidden rw_* layers (keeping only visible rw_tpms)
+        cr.dropCalls.length = 0;
+        const hiddenMediaRef = r.layers.rw_media.ref;
+        const hiddenTripRef = r.layers.rw_trip.ref;
+        const hiddenBgRef = r.layers.rw_backdrop.ref;
+        const visibleTpmsRef = r.layers.rw_tpms.ref;
+        cr.emit('disconnected');
+        assert.ok(cr.dropCalls.indexOf(hiddenMediaRef) >= 0, 'disconnected must drop hidden rw_media');
+        assert.ok(cr.dropCalls.indexOf(hiddenTripRef) >= 0, 'disconnected must drop hidden rw_trip');
+        assert.ok(cr.dropCalls.indexOf(hiddenBgRef) >= 0, 'disconnected must drop hidden rw_backdrop');
+        assert.strictEqual(cr.dropCalls.indexOf(visibleTpmsRef), -1, 'disconnected must keep visible rw_tpms for minimal _replay');
+        r.close();
+    });
+
+    await test('C058-R1 Batch C: isComfortPlusDriveMode, mClusterSportPolicy migration, m_normal/m_bracket lockstep shift & layout overrides', () => {
+        const { isComfortPlusDriveMode } = require(path.join(APP_DIR, 'signals'));
+        const { migrateLaneSettings } = require(path.join(APP_DIR, 'driver_profile'));
+        const { OverlayRenderer } = require(path.join(APP_DIR, 'overlay_renderer'));
+        const { M_BRACKET_DEFAULT_OFFSET } = require(path.join(APP_DIR, 'image_decode'));
+
+        // 1. Official BMW 12218 enum COMFORT_PLUS=5 strictly distinct from COMFORT=4, COMFORT_INDIVIDUAL=6, ADAPTIVE=10
+        assert.strictEqual(isComfortPlusDriveMode(5), true);
+        assert.strictEqual(isComfortPlusDriveMode('5'), true);
+        assert.strictEqual(isComfortPlusDriveMode('COMFORT_PLUS'), true);
+        assert.strictEqual(isComfortPlusDriveMode('comfort_plus'), true);
+        assert.strictEqual(isComfortPlusDriveMode(4), false, 'COMFORT=4 must NOT trigger Comfort+');
+        assert.strictEqual(isComfortPlusDriveMode('COMFORT'), false);
+        assert.strictEqual(isComfortPlusDriveMode(6), false, 'COMFORT_INDIVIDUAL=6 must NOT trigger Comfort+');
+        assert.strictEqual(isComfortPlusDriveMode(10), false, 'ADAPTIVE=10 must NOT trigger Comfort+');
+        assert.strictEqual(isComfortPlusDriveMode(null), false);
+
+        // 2. Legacy mClusterYieldSM=true migrates to mClusterSportPolicy='yield_panel'
+        const mig = { mClusterMode: true, mClusterYieldSM: true };
+        assert.strictEqual(migrateLaneSettings(mig), true);
+        assert.strictEqual(mig.mClusterSportPolicy, 'yield_panel');
+
+        // 3. mLayoutMode transitions + lockstep shift (x+w<=1900, y+h<=644) + solid backing on trip/tpms in m_bracket
+        const tmpLayDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-c058c-'));
+        const layFile = path.join(tmpLayDir, 'cockpit_layout.json');
+        try {
+            const r = new OverlayRenderer({ allowPanel: true, layoutPath: layFile });
+            const mkM = (driveMode, driveModeRaw, bcStep) => ({
+                units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+                profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+                efficiency: { fuelLPer100km: 8.2, fuelBarLPer100km: 8.2 },
+                telemetry: {
+                    speedKmh: 60, rpm: 2200, stage: 'D', gear: 4, driveMode, driveModeRaw,
+                    oilTempC: 92, coolantTempC: 90,
+                    media: { active: true, playing: true, title: 'M Track Song', artist: 'Artist', totalSec: 180, elapsedSec: 30, remainSec: 150, frac: 0.16, bcStep },
+                },
+            });
+            const sBase = { enabled: true, displayTarget: 'cluster', mapHostMode: 'fullview_dials', mClusterMode: true, mClusterSportPolicy: 'bracket_sport', widgetMedia: true, widgetTrip: true, widgetTpms: true, mediaBackdrop: true };
+
+            // Comfort (4) -> m_normal, no shift
+            r.render(mkM('comfort', 4, 0), sBase, 1000);
+            assert.strictEqual(r.lastSummary.mLayoutMode, 'm_normal');
+            assert.strictEqual(r.lastSummary.driveModeRaw, 4);
+            assert.strictEqual(r.layers.rw_backdrop.rect.x, 1244);
+            assert.strictEqual(r.layers.rw_media.rect.x, 1252);
+
+            // Sport (1) with default bracket_sport -> m_bracket, shifted by +M_BRACKET_DEFAULT_OFFSET.dx, clamped <= 1900 & <= 644
+            r.render(mkM('sport', 1, 0), sBase, 2000);
+            assert.strictEqual(r.lastSummary.mLayoutMode, 'm_bracket');
+            assert.strictEqual(r.lastSummary.mPanelYield, false);
+            assert.strictEqual(r.layers.rw_backdrop.rect.x, 1244 + M_BRACKET_DEFAULT_OFFSET.dx);
+            assert.strictEqual(r.layers.rw_media.rect.x, 1244 + M_BRACKET_DEFAULT_OFFSET.dx + 8);
+            assert(r.layers.rw_backdrop.rect.x + r.layers.rw_backdrop.rect.w <= 1900, 'm_bracket backdrop must stay <= 1900');
+            assert(r.layers.rw_media.rect.y + r.layers.rw_media.rect.h <= 644, 'm_bracket foreground must stay <= 644');
+
+            // Trip page in m_bracket enables solid backing on rw_backdrop (visible=true, alpha >= 200 inside wing)
+            r.render(mkM('sport', 1, 1), sBase, 2500);
+            assert.strictEqual(r.lastSummary.rightWidgetPage, 'trip');
+            assert.strictEqual(r.layers.rw_backdrop.visible, true, 'm_bracket trip must enable high-opacity solid wing backing');
+            assert.strictEqual(r.layers.rw_trip.rect.x, 1244 + M_BRACKET_DEFAULT_OFFSET.dx + 8);
+            const bgCv = r.layers.rw_backdrop.cv;
+            let solidPx = 0;
+            for (let i = 3; i < bgCv.d.length; i += 4) if (bgCv.d[i] >= 200) solidPx++;
+            assert(solidPx > 200, 'm_bracket solid backing must have opaque pixels, got ' + solidPx);
+
+            // Comfort+ (5) triggers m_bracket ONLY under bracket_comfort_plus (NOT under bracket_sport, and Comfort=4 never triggers it!)
+            r.render(mkM('comfort', 5, 0), sBase, 3000);
+            assert.strictEqual(r.lastSummary.mLayoutMode, 'm_normal', 'bracket_sport must keep Comfort+ in m_normal');
+            r.render(mkM('comfort', 5, 0), Object.assign({}, sBase, { mClusterSportPolicy: 'bracket_comfort_plus' }), 3500);
+            assert.strictEqual(r.lastSummary.mLayoutMode, 'm_bracket', 'bracket_comfort_plus must enter m_bracket on Comfort+ (5)');
+            r.render(mkM('comfort', 4, 0), Object.assign({}, sBase, { mClusterSportPolicy: 'bracket_comfort_plus' }), 4000);
+            assert.strictEqual(r.lastSummary.mLayoutMode, 'm_normal', 'bracket_comfort_plus must NOT trigger on standard Comfort (4)');
+
+            // Runtime cockpit_layout.json mCluster overrides work while right_widget stays locked
+            fs.writeFileSync(layFile, JSON.stringify({
+                widgets: { right_widget: { x: 100, y: 100 } },
+                mCluster: { mBracketOffsetX: 90, mBracketOffsetY: -10 },
+            }));
+            r.render(mkM('sport', 1, 0), sBase, 6000);
+            assert.strictEqual(r.layers.rw_backdrop.rect.x, 1244 + 90, 'mBracketOffsetX runtime override must shift rw_backdrop');
+            assert.strictEqual(r.layers.rw_backdrop.rect.y, 88 - 10, 'mBracketOffsetY runtime override must shift rw_backdrop');
+            r.close();
+        } finally {
+            try { fs.unlinkSync(layFile); } catch (e) {}
+            try { fs.rmdirSync(tmpLayDir); } catch (e) {}
+        }
+    });
+
+    await test('C058-T082 + gear_d baseline: GPU gear_d baseline=696, real Settings migration, BcStateStore races, reconnect reuse, dirty_diff & M geom hot reload', async () => {
+        const EventEmitter = require('events');
+        const { OverlayRenderer } = require(path.join(APP_DIR, 'overlay_renderer'));
+        const { BcStateStore } = require(path.join(APP_DIR, 'bc_state_store'));
+        const { migrateBootSettings } = require(path.join(APP_DIR, 'driver_profile'));
+
+        // 1. User bug: non-M GPU gear_d world baseline must match CPU _paintGearNextToD (650 + 46 = 696, NOT 682!)
+        class BaselineFakeCR extends EventEmitter {
+            constructor() {
+                super();
+                this.nextRef = 1;
+                this.texts = true;
+                this.hostLayers = true;
+                this.hostMask = true;
+                this.ready = true;
+                this.blocked = false;
+                this.layers = new Map();
+                this.textCalls = [];
+                this.pixelCalls = [];
+            }
+            connect() { this.emit('ready'); }
+            close() {}
+            font() { return this.nextRef++; }
+            text(opts) { const ref = this.nextRef++; this.textCalls.push(Object.assign({ ref }, opts)); return ref; }
+            setText() {}
+            image(opts) { const ref = this.nextRef++; this.layers.set(ref, { have: false, opts }); return ref; }
+            effect() { return 0; }
+            set() {}
+            drop(ref) { this.layers.delete(ref); }
+            pixels(ref, rects, buf) {
+                const l = this.layers.get(ref);
+                if (l) l.have = true;
+                this.pixelCalls.push({ ref, bytes: buf.length, rects });
+                return true;
+            }
+        }
+        const crG = new BaselineFakeCR();
+        const rG = new OverlayRenderer({ ClusterRender: function () { return crG; }, allowPanel: true });
+        rG.connect();
+        const mkStdM = (oilTempC, bcStep) => ({
+            units: { system: 'metric', tempUnit: 'C', speedUnit: 'kmh', distUnit: 'km', fuelEffUnit: 'l_100km', evEffUnit: 'kwh_100km', pressUnit: 'bar' },
+            profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+            efficiency: { fuelLPer100km: 7.5, fuelBarLPer100km: 7.5 },
+            telemetry: {
+                speedKmh: 55, rpm: 1900, stage: 'D', program: 'D', gear: 4, driveMode: 'comfort', driveModeRaw: 4,
+                oilTempC, coolantTempC: 90,
+                media: { active: true, playing: true, title: 'Song', artist: 'Art', totalSec: 200, elapsedSec: 20, remainSec: 180, frac: 0.1, bcStep },
+            },
+        });
+        const sStd = { enabled: true, displayTarget: 'cluster', mapHostMode: 'fullview_dials', mClusterMode: false, gearDisplay: 'next_to_d', widgetMedia: true, widgetTrip: true, widgetTpms: true };
+        rG.render(mkStdM(90, 0), sStd, 1000);
+        const gdSlot = rG._gpuTexts && rG._gpuTexts.gear_d;
+        assert(gdSlot && gdSlot.visible, 'GPU gear_d slot must be active in non-M next_to_d mode');
+        const gdFont = rG._gpuFonts[gdSlot.fontKey];
+        assert(gdFont && gdFont.atlas, 'gear_d GPU font atlas must exist');
+        const worldBaseline = gdSlot.rect.y + gdFont.atlas.baselineY;
+        assert.strictEqual(worldBaseline, 650 + 46, 'non-M GPU gear_d baseline must match CPU (696), got ' + worldBaseline);
+        assert(gdSlot.rect.y > 650, 'non-M GPU gear_d rect.y must be shifted down from 650 to align baseline, got ' + gdSlot.rect.y);
+        assert(gdSlot.rect.y + gdSlot.rect.h <= 720, 'non-M GPU gear_d must stay inside 720px panel');
+        // T083 P3: Downward nudge parity (+10, +20, +24) between GPU and CPU while keeping y+h <= 720
+        const rGcpu = new OverlayRenderer({ allowPanel: true });
+        for (const [ny, expBase] of [[0, 696], [10, 706], [20, 716], [24, 716]]) {
+            const sNy = Object.assign({}, sStd, { gearNudgeY: ny });
+            rG.render(mkStdM(90, 0), sNy, 1050 + ny);
+            rGcpu.render(mkStdM(90, 0), sNy, 1050 + ny);
+            const gSl = rG._gpuTexts.gear_d;
+            const cLy = rGcpu.layers.gear_d;
+            assert.strictEqual(gSl.rect.y + gdFont.atlas.baselineY, expBase, 'GPU gear_d baseline at nudgeY=' + ny);
+            assert.strictEqual(cLy.rect.y + 46, expBase, 'CPU gear_d baseline at nudgeY=' + ny);
+            assert(gSl.rect.y + gSl.rect.h <= 720, 'GPU gear_d must stay <=720 at nudgeY=' + ny);
+            assert(cLy.rect.y + cLy.rect.h <= 720, 'CPU gear_d must stay <=720 at nudgeY=' + ny);
+        }
+        rGcpu.close();
+        rG.render(mkStdM(90, 0), sStd, 1100);
+
+        // 2. T082 P2-2: Dynamic return to cached rw_tpms with oil 90->91 must use dirty_diff (<20 KB, NOT 705 KB!),
+        //    and disconnect/reconnect with cr.layers.have===true must reuse replay baseline (0 B duplicate upload)
+        rG.render(mkStdM(90, 2), sStd, 1500); // cold tpms
+        rG.render(mkStdM(90, 0), sStd, 2000); // back to media
+        crG.pixelCalls.length = 0;
+        rG.render(mkStdM(91, 2), sStd, 2500); // return to tpms with 90->91 oil temp change
+        const tpmsRef = rG.layers.rw_tpms.ref;
+        const tpmsBytes = crG.pixelCalls.filter((c) => c.ref === tpmsRef).reduce((a, c) => a + c.bytes, 0);
+        assert(tpmsBytes > 0 && tpmsBytes < 20000, 'dynamic return to cached tpms (oil 90->91) must send small dirty_diff (<20 KB), got ' + tpmsBytes);
+        const hLast = rG.lastSummary.rwDiag.history[rG.lastSummary.rwDiag.history.length - 1];
+        assert.strictEqual(hLast.switchMode, 'dirty_diff', 'dynamic return must record switchMode=dirty_diff');
+
+        // Reconnect with same content -> 0 B duplicate upload because ClusterRender._replay already sent it
+        crG.emit('disconnected');
+        crG.emit('ready');
+        crG.pixelCalls.length = 0;
+        rG.render(mkStdM(91, 2), sStd, 3000);
+        assert.strictEqual(crG.pixelCalls.filter((c) => c.ref === tpmsRef).length, 0, 'reconnect with unchanged visible tpms must send 0 duplicate pixel uploads');
+        // Reconnect with changed content -> tiny dirty diff, not whole frame
+        rG.render(mkStdM(92, 2), sStd, 3500);
+        const postRecBytes = crG.pixelCalls.filter((c) => c.ref === tpmsRef).reduce((a, c) => a + c.bytes, 0);
+        assert(postRecBytes > 0 && postRecBytes < 20000, 'post-reconnect small update must send dirty diff (<20 KB), got ' + postRecBytes);
+        // Never skip an uncommitted layer (crLayer.have === false) on reconnect
+        crG.layers.get(tpmsRef).have = false;
+        crG.emit('disconnected');
+        crG.emit('ready');
+        assert.strictEqual(rG.layers.rw_tpms.prevBuf, null, 'uncommitted layer (have=false) must clear prevBuf on ready');
+        rG.close();
+
+        // 3. T082/T083 P1-2/P2-1: Real Settings-style disk file + shared migrateBootSettings(settings) across all paths
+        const appSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+        const tmpSetDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-t083-set-'));
+        try {
+            const runBoot = (name, rawContent) => {
+                const fpath = path.join(tmpSetDir, name + '.json');
+                if (rawContent !== null) {
+                    fs.writeFileSync(fpath, typeof rawContent === 'string' ? rawContent : JSON.stringify(rawContent), 'utf8');
+                }
+                const values = {};
+                for (const item of appSpec.settings) values[item.key] = item.default;
+                try { if (fs.existsSync(fpath)) Object.assign(values, JSON.parse(fs.readFileSync(fpath, 'utf8'))); } catch (e) {}
+                let setCalls = 0;
+                const fakeSettings = {
+                    file: fpath,
+                    values,
+                    set(k, v) { setCalls++; values[k] = v; fs.writeFileSync(fpath, JSON.stringify(values, null, 1)); },
+                };
+                migrateBootSettings(fakeSettings);
+                return { values, setCalls, exists: fs.existsSync(fpath) };
+            };
+            const freshBoot = runBoot('fresh', null);
+            assert.strictEqual(freshBoot.values.mClusterSportPolicy, 'bracket_sport', 'fresh install must default to bracket_sport');
+            assert.strictEqual(freshBoot.setCalls, 0, 'fresh install must do 0 settings writes');
+            const upgTrue = runBoot('upg_true', { mClusterMode: true, mClusterYieldSM: true });
+            assert.strictEqual(upgTrue.values.mClusterSportPolicy, 'yield_panel', 'upgrade from legacy mClusterYieldSM=true must become yield_panel');
+            assert.strictEqual(upgTrue.values._mClusterPolicyV, 1);
+            const upgFalse = runBoot('upg_false', { mClusterMode: true, mClusterYieldSM: false });
+            assert.strictEqual(upgFalse.values.mClusterSportPolicy, 'bracket_sport', 'upgrade from legacy mClusterYieldSM=false must stay bracket_sport');
+            // Explicit bracket_comfort_plus WITHOUT _mClusterPolicyV + legacy mClusterYieldSM=true must NOT be clobbered!
+            const explicitNoVer = runBoot('explicit_nover', { mClusterMode: true, mClusterYieldSM: true, mClusterSportPolicy: 'bracket_comfort_plus' });
+            assert.strictEqual(explicitNoVer.values.mClusterSportPolicy, 'bracket_comfort_plus', 'explicit bracket_comfort_plus without _mClusterPolicyV must be preserved');
+            // Explicit re-selection to bracket_sport + restart must NEVER revert to yield_panel
+            const reselected = runBoot('reselected', Object.assign({}, upgTrue.values, { mClusterSportPolicy: 'bracket_sport' }));
+            assert.strictEqual(reselected.values.mClusterSportPolicy, 'bracket_sport', 'explicit re-selection + restart must persist bracket_sport');
+            // Corrupt file must not overwrite or crash
+            const corruptBoot = runBoot('corrupt', '{bad json');
+            assert.strictEqual(corruptBoot.values.mClusterSportPolicy, 'bracket_sport');
+            assert.strictEqual(corruptBoot.setCalls, 0);
+        } finally {
+            try { fs.readdirSync(tmpSetDir).forEach((f) => fs.unlinkSync(path.join(tmpSetDir, f))); } catch (e) {}
+            try { fs.rmdirSync(tmpSetDir); } catch (e) {}
+        }
+
+        // 4. T082 P2-1: BcStateStore in-flight write + stop() AND in-flight trip + tpms flushSync + late callback
+        const tmpBc = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-t082-bc-'));
+        const origWriteFile = fs.writeFile;
+        const origRenameSync = fs.renameSync;
+        try {
+            // 4a. In-flight trip + stop() must NOT lose file
+            let heldCb = null;
+            fs.writeFile = function (p, data, enc, cb) {
+                fs.writeFileSync(p, data, enc);
+                heldCb = cb;
+            };
+            const st1 = new BcStateStore({ dataDir: tmpBc, debounceMs: 0 });
+            st1.setPage(0, false, 'trip');
+            st1._writeAsync();
+            assert(heldCb, 'async write must be in-flight');
+            st1.stop();
+            heldCb(null); // late callback after stop()
+            const check1 = new BcStateStore({ dataDir: tmpBc });
+            assert.strictEqual(check1.getPage(0, false), 'trip', 'in-flight trip + stop() must persist trip on disk');
+
+            // 4b. In-flight media -> user picks tpms -> flushSync -> user picks trip before callback ->
+            //     late media callback must NOT overwrite tpms AND must reschedule save for trip!
+            heldCb = null;
+            const st2 = new BcStateStore({ dataDir: tmpBc, debounceMs: 15 });
+            st2.setPage(0, false, 'media');
+            st2._writeAsync();
+            assert(heldCb, 'media write must be in-flight');
+            st2.setPage(0, false, 'tpms');
+            st2.flushSync();
+            st2.setPage(0, false, 'trip');
+            fs.writeFile = origWriteFile;
+            heldCb(null); // stale media callback arrives late -> unlinks tmp AND schedules trip save
+            const check2a = new BcStateStore({ dataDir: tmpBc });
+            assert.strictEqual(check2a.getPage(0, false), 'tpms', 'stale async callback must NOT overwrite newer flushSync commit');
+            await new Promise((res) => setTimeout(res, 80));
+            const check2b = new BcStateStore({ dataDir: tmpBc });
+            assert.strictEqual(check2b.getPage(0, false), 'trip', 'new page selected after flushSync during in-flight write must reschedule and persist');
+            assert.strictEqual(st2._committedGen, st2._changeGen, 'rescheduled write must converge committedGen === changeGen');
+            st2.stop();
+
+            // 4c. renameSync failure keeps store dirty (_committedGen < _changeGen)
+            fs.writeFile = origWriteFile;
+            fs.renameSync = () => { throw new Error('EIO'); };
+            const st3 = new BcStateStore({ dataDir: tmpBc, debounceMs: 0 });
+            st3.setPage(0, false, 'media');
+            assert.strictEqual(st3.flushSync(), false);
+            assert(st3._committedGen < st3._changeGen, 'failed renameSync must preserve dirty generation');
+            fs.renameSync = origRenameSync;
+            assert.strictEqual(st3.flushSync(), true, 'retry after renameSync recovers must succeed');
+            st3.stop();
+        } finally {
+            fs.writeFile = origWriteFile;
+            fs.renameSync = origRenameSync;
+            try { fs.readdirSync(tmpBc).forEach((f) => fs.unlinkSync(path.join(tmpBc, f))); } catch (e) {}
+            try { fs.rmdirSync(tmpBc); } catch (e) {}
+        }
+
+        // 5. T082 P2-3: Second hot update to custom mBracketWingGeom must invalidate rw_backdrop & module cache
+        const tmpGeomDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-t082-geom-'));
+        const layPath = path.join(tmpGeomDir, 'cockpit_layout.json');
+        try {
+            const mkGeom = (bottomY, outerShift) => ({
+                top: [[1410, 118], [1725, 178]],
+                handleBottom: [[1410, 118], [1464, 188]],
+                outer: [[178, 1725 + outerShift], [bottomY, 1678 + outerShift]],
+                inner: [[188, 1464], [bottomY, 1436]],
+                bottomY,
+            });
+            fs.writeFileSync(layPath, JSON.stringify({ mCluster: { mBracketWingGeom: mkGeom(580, 0) } }));
+            const rM = new OverlayRenderer({ allowPanel: true, layoutPath: layPath });
+            const sM = { enabled: true, displayTarget: 'cluster', mapHostMode: 'fullview_dials', mClusterMode: true, mClusterSportPolicy: 'bracket_sport', widgetMedia: true, widgetTrip: true, mediaBackdrop: true };
+            const mSport = mkStdM(90, 1); // trip (solid backing)
+            mSport.telemetry.driveMode = 'sport';
+            mSport.telemetry.driveModeRaw = 1;
+            rM.render(mSport, sM, 1000);
+            const buf1 = Buffer.from(rM.layers.rw_backdrop.cv.d);
+            // Update geometry with new bottomY & outerShift -> must recompute backdrop!
+            fs.writeFileSync(layPath, JSON.stringify({ mCluster: { mBracketWingGeom: mkGeom(520, -40) } }));
+            const nextMtime = new Date(Date.now() + 2000);
+            fs.utimesSync(layPath, nextMtime, nextMtime);
+            rM.render(mSport, sM, 5000);
+            const buf2 = Buffer.from(rM.layers.rw_backdrop.cv.d);
+            assert.strictEqual(buf1.equals(buf2), false, 'second custom mBracketWingGeom hot update must invalidate rw_backdrop cache');
+            rM.close();
+        } finally {
+            try { fs.unlinkSync(layPath); } catch (e) {}
+            try { fs.rmdirSync(tmpGeomDir); } catch (e) {}
         }
     });
 

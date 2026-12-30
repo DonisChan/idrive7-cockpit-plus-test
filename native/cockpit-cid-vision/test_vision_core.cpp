@@ -178,7 +178,7 @@ int main() {
         assert(!extractJunction3d(dayMap.data(), fw, fh, PixelFormat::BGRA32, cfg, &jr));
     }
 
-    // 5. 3D junction view + 2-frame debounce pipeline on BGRA32
+    // 5. 3D junction view + 4-frame disappear debounce pipeline on BGRA32
     {
         auto jImg = makeNightAmapBgra(false, true, 0);
         auto plainImg = makeNightAmapBgra(true, false, 0);
@@ -190,6 +190,10 @@ int main() {
         pipe.processFrame(jImg.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &lr, &jr);
         assert(jr.active && (jr.roiName == "junctionAdaptive" || jr.roiName == "junction3d"));
         assert(jr.img.w == 320 && jr.img.h == 280);
+        pipe.processFrame(plainImg.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &lr, &jr);
+        assert(jr.active);
+        pipe.processFrame(plainImg.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &lr, &jr);
+        assert(jr.active);
         pipe.processFrame(plainImg.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &lr, &jr);
         assert(jr.active);
         pipe.processFrame(plainImg.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &lr, &jr);
@@ -1017,14 +1021,17 @@ int main() {
             assert(!l.active && !j.active);
         }
 
-        // 23b. Negative: Baidu pure-black neutral card (0,0,0 and 20,20,21) -> unknown (never opens baidu junction)
+        // 23b. Negative: Baidu pure-black neutral card (0,0,0 and 20,20,21) -> unknown; dark-gray card (24,24,24) -> baidu
         {
             auto baidu0 = makeCardFrame(0, 0, 0, 18, 34, 46, true);
             auto baidu20 = makeCardFrame(20, 20, 21, 18, 34, 46, true);
+            auto baidu24 = makeCardFrame(24, 24, 24, 18, 34, 46, true);
             CardBox c0 = detectGuidanceCard(baidu0.data(), fw, fh, PixelFormat::BGRA32);
             CardBox c20 = detectGuidanceCard(baidu20.data(), fw, fh, PixelFormat::BGRA32);
+            CardBox c24 = detectGuidanceCard(baidu24.data(), fw, fh, PixelFormat::BGRA32);
             assert(c0.valid && detectNavApp(baidu0.data(), fw, fh, PixelFormat::BGRA32, &c0) == "unknown");
             assert(c20.valid && detectNavApp(baidu20.data(), fw, fh, PixelFormat::BGRA32, &c20) == "unknown");
+            assert(c24.valid && detectNavApp(baidu24.data(), fw, fh, PixelFormat::BGRA32, &c24) == "baidu");
         }
 
         // 23c. Negative: music cover / BMW home screen (no CarPlay dock) -> unknown

@@ -614,7 +614,11 @@ async function runInner(impl) {
     const active = () => Promise.resolve().then(() => app.registerActive())
         .then(() => log.info('registered active')).catch((e) => log.warn('registerActive: ' + e));
     app.on('appStatusProxyReady', active);
-    app.on('shutdown', () => { log.info('shutdown requested by MainApp'); setTimeout(() => process.exit(0), 200); });
+    app.on('shutdown', (reason) => {
+        const safe = (reason !== undefined && reason !== null) ? String(reason).replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 48) : '';
+        log.info('shutdown requested by MainApp' + (safe ? (' (' + safe + ')') : ''));
+        setTimeout(() => process.exit(0), 200);
+    });
     // home-screen widget: MainApp hands it over (now or whenever one is placed)
     const widget = new Widget(SPEC.startWidget);
     if (SPEC.startWidget) {

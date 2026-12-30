@@ -73,6 +73,8 @@ const POWER = { SLEEP_MODE_ALL_OFF: 0, POWERDOWN_MODE_USER_OFF: 7, FLASH_MODE_US
     ICONIC_EXPERIENCE_MODE: 60, FETRAWE_USER_OFF: 70, FOND_LOCK: 80, WELCOME_SCREEN: 90, GOODBYE_SCREEN: 92,
     FULL_ON_USER_ON: 99, ENTERTAINMENT_MODE_USER_ON: 100 };
 const POWER_ON = [60, 80, 90, 92, 99, 100];
+// Upstream #348 (54af309): distinguish plain screen-off (50 COMMUNICATION_MODE_USER_OFF) from explicit sleep/shutdown modes (0, 7 POWERDOWN, 9, 34, 47).
+const POWER_SLEEP = [0, 7, 9, 34, 47];
 /** a powerStateDetailed value (name or number) -> true (in use), false (off / going to sleep), undefined (invalid) */
 function powerOn(v) {
     const x = v && typeof v === 'object' ? (v.powerStateDetailed !== undefined ? v.powerStateDetailed : v.value) : v;
@@ -81,18 +83,28 @@ function powerOn(v) {
     if (POWER_ON.indexOf(n) >= 0) return true;
     return Object.keys(POWER).some((k) => POWER[k] === n) ? false : undefined;
 }
-/** Watch the head unit's power mode; onPower(on, raw) on each change. Never throws. */
+/** a powerStateDetailed value -> true (explicit sleep/shutdown), false (on or plain screen-off), undefined (invalid) */
+function powerSleeping(v) {
+    const x = v && typeof v === 'object' ? (v.powerStateDetailed !== undefined ? v.powerStateDetailed : v.value) : v;
+    const n = typeof x === 'number' ? x : POWER[x];
+    if (typeof n !== 'number' || n === 255) return undefined;
+    if (POWER_SLEEP.indexOf(n) >= 0) return true;
+    return Object.keys(POWER).some((k) => POWER[k] === n) ? false : undefined;
+}
+/** Watch the head unit's power mode; onPower(on, raw, sleeping) on each change. Never throws. */
 function watchPower(signals, log, onPower) {
     if (!signals || typeof signals.watch !== 'function') return Promise.resolve(null);
-    let last;
+    let lastOn, lastSleep;
     return Promise.resolve().then(() => signals.watch(POWER_IFACE, 'Front', {
         powerStateDetailed: (v) => {
             const on = powerOn(v);
-            if (on === undefined || on === last) return;
-            last = on;
-            try { onPower(on, v && typeof v === 'object' ? JSON.stringify(v) : String(v)); } catch (e) { if (log) log.warn('power mode: ' + (e && e.message || e)); }
+            const sleeping = powerSleeping(v);
+            if (on === undefined || (on === lastOn && sleeping === lastSleep)) return;
+            lastOn = on;
+            lastSleep = sleeping;
+            try { onPower(on, v && typeof v === 'object' ? JSON.stringify(v) : String(v), Boolean(sleeping)); } catch (e) { if (log) log.warn('power mode: ' + (e && e.message || e)); }
         },
     }, log)).catch((e) => { if (log) log.warn('power mode: ' + (e && e.message || e)); return null; });
 }
 
-module.exports = { CONDITIONS, IFACE, FIELDS, conditionOf, fromValue, isParked, watchCondition, POWER, powerOn, watchPower };
+module.exports = { CONDITIONS, IFACE, FIELDS, conditionOf, fromValue, isParked, watchCondition, POWER, POWER_SLEEP, powerOn, powerSleeping, watchPower };

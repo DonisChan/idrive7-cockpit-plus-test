@@ -279,6 +279,128 @@ function readSelfCgroupMemory(root) {
     }
     return { status: 'unavailable' };
 }
+function sanitizeVmaLabel(rawPath) {
+    const s = String(rawPath || '').trim();
+    if (!s || s === '[anon]') return '[anon]';
+    if (s === '[heap]' || s === '[stack]') return s;
+    const base = s.split('/').pop();
+    if (base && /^[A-Za-z0-9._+-]+\.so(?:\.[0-9]+)*$/.test(base)) return base;
+    return '[file]';
+}
+function parseTopVmas(text, opts) {
+    if (!text || typeof text !== 'string') return { status: 'unavailable' };
+    const maxLines = (opts && opts.maxLines) || 4000;
+    const lines = text.split('\n');
+    const limit = Math.min(lines.length, maxLines);
+    const entries = [];
+    let cur = null;
+    const flush = () => {
+        if (!cur) return;
+        const privKB = cur.privDirty + cur.privClean;
+        const rankKB = privKB > 0 ? privKB : cur.anon;
+        if (rankKB > 0 || cur.rss > 0) {
+            entries.push({
+                label: cur.label,
+                rssMB: Math.round(cur.rss / 1024),
+                privMB: Math.round(privKB / 1024),
+                anonMB: Math.round(cur.anon / 1024),
+                _rankKB: rankKB,
+            });
+        }
+        cur = null;
+    };
+    for (let i = 0; i < limit; i++) {
+        const ln = lines[i];
+        if (!ln) continue;
+        if (/^[0-9a-fA-F]+-[0-9a-fA-F]+\s/.test(ln)) {
+            flush();
+            const parts = ln.trim().split(/\s+/);
+            const rawPath = parts.length >= 6 ? parts.slice(5).join(' ') : '';
+            cur = { label: sanitizeVmaLabel(rawPath), rss: 0, privDirty: 0, privClean: 0, anon: 0 };
+            continue;
+        }
+        if (!cur) continue;
+        const m = /^(Rss|Private_Dirty|Private_Clean|Anonymous):\s+(\d+)\s+kB/.exec(ln);
+        if (!m) continue;
+        const kb = Number(m[2]) || 0;
+        if (m[1] === 'Rss') cur.rss = kb;
+        else if (m[1] === 'Private_Dirty') cur.privDirty = kb;
+        else if (m[1] === 'Private_Clean') cur.privClean = kb;
+        else if (m[1] === 'Anonymous') cur.anon = kb;
+    }
+    flush();
+    if (!entries.length) return { status: 'unavailable' };
+    entries.sort((a, b) => (b._rankKB - a._rankKB) || (b.rssMB - a.rssMB));
+    const top = entries.slice(0, 3).map((e) => ({
+        label: e.label,
+        rssMB: e.rssMB,
+        privMB: e.privMB,
+        anonMB: e.anonMB,
+    }));
+    return { status: 'ok', top, truncated: lines.length > maxLines };
+}
+function readTopVmasAsync(cb, root, opts) {
+    if (typeof cb !== 'function') return;
+    const dir = root || '/proc';
+    const file = dir + '/self/smaps';
+    const maxBytes = (opts && opts.maxBytes) || 262144;
+    const timeoutMs = (opts && opts.timeoutMs) || 500;
+    let settled = false;
+    let fd = null;
+    let timer = null;
+    const finish = (res) => {
+        if (settled) return;
+        settled = true;
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (fd !== null) {
+            const toClose = fd;
+            fd = null;
+            try { fs.close(toClose, () => {}); } catch (e) { /* ignore */ }
+        }
+        cb(res);
+    };
+    timer = setTimeout(() => finish({ status: 'unavailable' }), timeoutMs);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    try {
+        fs.open(file, 'r', (openErr, openedFd) => {
+            if (settled) {
+                if (!openErr && openedFd !== undefined) { try { fs.close(openedFd, () => {}); } catch (e) {} }
+                return;
+            }
+            if (openErr) { finish({ status: 'unavailable' }); return; }
+            fd = openedFd;
+            const chunks = [];
+            let total = 0;
+            const chunkBuf = Buffer.alloc(16384);
+            const readNext = () => {
+                if (settled || fd === null) return;
+                const want = Math.min(chunkBuf.length, maxBytes - total);
+                if (want <= 0) {
+                    finish(parseTopVmas(Buffer.concat(chunks, total).toString('utf8'), opts));
+                    return;
+                }
+                fs.read(fd, chunkBuf, 0, want, null, (rErr, bytesRead) => {
+                    if (settled) return;
+                    if (rErr) { finish({ status: 'unavailable' }); return; }
+                    if (!bytesRead) {
+                        finish(parseTopVmas(Buffer.concat(chunks, total).toString('utf8'), opts));
+                        return;
+                    }
+                    chunks.push(Buffer.from(chunkBuf.slice(0, bytesRead)));
+                    total += bytesRead;
+                    if (total >= maxBytes) {
+                        finish(parseTopVmas(Buffer.concat(chunks, total).toString('utf8'), opts));
+                    } else {
+                        setImmediate(readNext);
+                    }
+                });
+            };
+            readNext();
+        });
+    } catch (e) {
+        finish({ status: 'unavailable' });
+    }
+}
 module.exports = {
     sample,
     resident,
@@ -287,5 +409,8 @@ module.exports = {
     readSelfMeta,
     parseSmapsRollup,
     readSmapsRollupAsync,
+    sanitizeVmaLabel,
+    parseTopVmas,
+    readTopVmasAsync,
     readSelfCgroupMemory,
 };

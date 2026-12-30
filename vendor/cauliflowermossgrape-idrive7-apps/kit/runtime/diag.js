@@ -58,6 +58,7 @@ class Diag extends EventEmitter {
         this.busy = 0;
         this.parkedSince = 0;         // when the car said the customer is not in it (0: not, or not said)
         this.offSince = 0;            // when the head unit said nobody is using it (0: in use, or not said)
+        this.sleeping = false;        // explicit sleep/shutdown power mode (#348 / 54af309)
         this.parkedHeld = 0;          // requests not sent for either
         this.ignitionUntil = 0;
     }
@@ -65,9 +66,11 @@ class Diag extends EventEmitter {
     /** The head unit off (nobody using it) or the car locked and left, longer than the grace: nothing is sent. */
     parked() {
         const now = Date.now();
-        // (the screen switched off while the ignition is on or the car is driven doesn't count: state 7 and up)
+        // Plain screen-off (50) while ignition is on (state 7+) doesn't hold diagnostics,
+        // but explicit sleep/shutdown modes (0/7/8/9/15/34/47/70) do hold once offSince passes grace (#348 / 54af309).
         const ignition = now < this.ignitionUntil;
-        return (!!this.offSince && !ignition && now - this.offSince >= PARKED_GRACE_MS) || (!!this.parkedSince && now - this.parkedSince >= PARKED_GRACE_MS);
+        return (!!this.offSince && (this.sleeping || !ignition) && now - this.offSince >= PARKED_GRACE_MS)
+            || (!!this.parkedSince && now - this.parkedSince >= PARKED_GRACE_MS);
     }
 
     _held() {
@@ -89,10 +92,16 @@ class Diag extends EventEmitter {
             if (p && !this.parkedSince) this.parkedSince = Date.now();
             else if (!p && this.parkedSince) { this.parkedSince = 0; if (!this.offSince) this._awake('the car is in use again'); }
         }, { strict: true });
-        watchPower(this.signals, this.log, (on, raw) => {
+        watchPower(this.signals, this.log, (on, raw, sleeping) => {
             if (!this.powerSeen) { this.powerSeen = true; this.log.info('diagnostics: sleep guard: the head unit ' + raw); }
-            if (!on && !this.offSince) this.offSince = Date.now();
-            else if (on && this.offSince) { this.offSince = 0; if (!this.parkedSince) this._awake('the head unit is on again (' + raw + ')'); }
+            if (!on) {
+                if (!this.offSince) this.offSince = Date.now();
+                this.sleeping = Boolean(sleeping);
+            } else if (on && (this.offSince || this.sleeping)) {
+                this.offSince = 0;
+                this.sleeping = false;
+                if (!this.parkedSince) this._awake('the head unit is on again (' + raw + ')');
+            }
         });
         try {
             this.p = await this.signals.proxy(IFACE, INSTANCE);
@@ -129,6 +138,7 @@ class Diag extends EventEmitter {
         const retryBaseMs = opts && opts.retryBaseMs || this.busyMs;
         if (!this.quiet) this.log.info('UDS -> ' + hex(target) + ': ' + hex(sid) + ' ' + d.map((x) => hex(x)).join(' '));
         for (let attempt = 0; ; attempt++) {
+            if (this.parked() && this._held()) return 'PARKED_HELD';
             const r = await this.signals.call(this.p, 'sendTasuRequest', {
                 sourceAddress: TESTER, targetAddress: target, serviceID: sid, subroutineID: 0,
                 udsDataLength: d.length, udsData: Buffer.from(d), deadlockTime: 0,
@@ -174,7 +184,11 @@ class Diag extends EventEmitter {
             onErr = (e) => this.log.warn('TASU error during scan: ' + e);
             this.on('frame', onFrame); this.on('tasError', onErr);
         });
-        try { this._check(await this.send(ALL, sid, data)); } catch (e) { finish(); throw e; }
+        try {
+            const verdict = await this.send(ALL, sid, data);
+            if (verdict === 'PARKED_HELD') { finish(); return new Map(); }
+            this._check(verdict);
+        } catch (e) { finish(); throw e; }
         // timers from when the transport took the request (send() may have waited for it)
         if (!idle) kick(idleMs + 2000);          // first replies can take a moment
         hard = setTimeout(finish, maxMs);
@@ -211,7 +225,11 @@ class Diag extends EventEmitter {
             this.on('frame', onFrame);
             if (opts && opts.hardTimeoutMs) hardTimer = setTimeout(() => finish(null), opts.hardTimeoutMs);
         });
-        try { this._check(await this.send(target, sid, data, opts)); } catch (e) { finish(null); throw e; }
+        try {
+            const verdict = await this.send(target, sid, data, opts);
+            if (verdict === 'PARKED_HELD') { finish(null); return null; }
+            this._check(verdict);
+        } catch (e) { finish(null); throw e; }
         if (!done && !t) t = setTimeout(() => finish(null), timeoutMs || 4000); // from when the transport took it
         return got;
     }

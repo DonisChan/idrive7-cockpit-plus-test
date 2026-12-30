@@ -126,9 +126,53 @@ function cloneLayoutDefaults() {
     return out;
 }
 
+function sanitizeWingGeom(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const isPairs = (arr) => Array.isArray(arr) && arr.length >= 2 &&
+        arr.every((p) => Array.isArray(p) && p.length === 2 && typeof p[0] === 'number' && isFinite(p[0]) && typeof p[1] === 'number' && isFinite(p[1]));
+    if (!isPairs(raw.top) || !isPairs(raw.handleBottom) || !isPairs(raw.outer) || !isPairs(raw.inner)) return null;
+    if (typeof raw.bottomY !== 'number' || !isFinite(raw.bottomY)) return null;
+    const out = {
+        top: raw.top.map((p) => [Math.round(p[0]), Math.round(p[1])]),
+        handleBottom: raw.handleBottom.map((p) => [Math.round(p[0]), Math.round(p[1])]),
+        outer: raw.outer.map((p) => [Math.round(p[0]), Math.round(p[1])]),
+        inner: raw.inner.map((p) => [Math.round(p[0]), Math.round(p[1])]),
+        bottomY: clampNum(Math.round(raw.bottomY), 300, 644),
+    };
+    const sigStr = JSON.stringify([out.top, out.handleBottom, out.outer, out.inner, out.bottomY]);
+    let h = 2166136261;
+    for (let i = 0; i < sigStr.length; i++) {
+        h ^= sigStr.charCodeAt(i);
+        h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+    }
+    out._sig = h.toString(36) + '_' + sigStr.length;
+    return out;
+}
+
+function parseMClusterOverrides(extRaw) {
+    const out = {
+        mNormalWingGeom: null,
+        mBracketWingGeom: null,
+        mBracketOffsetX: null,
+        mBracketOffsetY: null,
+    };
+    if (!extRaw || typeof extRaw !== 'object') return out;
+    const src = (extRaw.mCluster && typeof extRaw.mCluster === 'object') ? extRaw.mCluster : extRaw;
+    if (src.mNormalWingGeom) out.mNormalWingGeom = sanitizeWingGeom(src.mNormalWingGeom);
+    if (src.mBracketWingGeom) out.mBracketWingGeom = sanitizeWingGeom(src.mBracketWingGeom);
+    if (typeof src.mBracketOffsetX === 'number' && isFinite(src.mBracketOffsetX)) {
+        out.mBracketOffsetX = clampNum(Math.round(src.mBracketOffsetX), -40, 180);
+    }
+    if (typeof src.mBracketOffsetY === 'number' && isFinite(src.mBracketOffsetY)) {
+        out.mBracketOffsetY = clampNum(Math.round(src.mBracketOffsetY), -40, 40);
+    }
+    return out;
+}
+
 function mergeExternalLayout(extRaw) {
     const merged = cloneLayoutDefaults();
-    if (!extRaw || typeof extRaw !== 'object') return { widgets: merged, customKeys: {} };
+    const mCluster = parseMClusterOverrides(extRaw);
+    if (!extRaw || typeof extRaw !== 'object') return { widgets: merged, customKeys: {}, mCluster };
     const src = extRaw.widgets && typeof extRaw.widgets === 'object' ? extRaw.widgets : extRaw;
     const customKeys = {};
     const names = Object.keys(src);
@@ -170,7 +214,7 @@ function mergeExternalLayout(extRaw) {
             }
         }
     }
-    return { widgets: merged, customKeys };
+    return { widgets: merged, customKeys, mCluster };
 }
 
 class LayoutStore {
@@ -199,7 +243,7 @@ class LayoutStore {
             }
         } catch (e) { /* keep defaults on unreadable or malformed runtime override */ }
         this._lastMtimeMs = -1;
-        this._cached = { widgets: cloneLayoutDefaults(), customKeys: {} };
+        this._cached = { widgets: cloneLayoutDefaults(), customKeys: {}, mCluster: parseMClusterOverrides(null) };
         return this._cached;
     }
 }

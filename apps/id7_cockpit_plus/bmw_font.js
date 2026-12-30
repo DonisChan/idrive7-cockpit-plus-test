@@ -36,6 +36,7 @@ const LEGACY_CJK_HEADER_BYTES = 16;
 const LEGACY_CJK_BMP_BYTES = 8192;
 const LEGACY_CJK_MIN_BYTES = LEGACY_CJK_HEADER_BYTES + LEGACY_CJK_BMP_BYTES;
 const GLYPH_CACHE_MAX = 700;
+const GLYPH_CACHE_MAX_BYTES = 2 * 1024 * 1024;
 const EMPTY_ALPHA = new Uint8Array(0);
 const PLAIN_FALLBACK = {
     0x2018: 0x27, 0x2019: 0x27, 0x201c: 0x22, 0x201d: 0x22,
@@ -830,6 +831,7 @@ let lastFontError = '';
 
 const dynHandleCache = Object.create(null);
 const glyphCache = new Map();
+let glyphCacheBytes = 0;
 
 function loadBundledLatinTtf(log) {
     if (latinPackTried) return null;
@@ -1170,6 +1172,7 @@ function getOrRasterizeGlyph(ttf, fontTag, pxSize, emb, cp, skewRatio, xStretch)
 
     const g = rasterizeGlyph(ttf, cp, pxSize, emb, skewRatio || 0, xStretch || 1);
     const scale = pxSize / ttf.unitsPerEm;
+    const alphaBytes = (g.bmp ? g.bmp.length : 0) + 128;
     const entry = {
         font: {
             size: pxSize,
@@ -1180,13 +1183,47 @@ function getOrRasterizeGlyph(ttf, fontTag, pxSize, emb, cp, skewRatio, xStretch)
             alpha: g.bmp || EMPTY_ALPHA,
         },
         g: [0, 0, g.w, g.h, g.ox, g.oy, Math.round(g.adv * 100) / 100],
+        bytes: alphaBytes,
     };
     glyphCache.set(key, entry);
-    if (glyphCache.size > GLYPH_CACHE_MAX) {
-        const oldest = glyphCache.keys().next().value;
-        glyphCache.delete(oldest);
+    glyphCacheBytes += alphaBytes;
+    while (glyphCache.size > GLYPH_CACHE_MAX || glyphCacheBytes > GLYPH_CACHE_MAX_BYTES) {
+        const oldestKey = glyphCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldEntry = glyphCache.get(oldestKey);
+        glyphCache.delete(oldestKey);
+        if (oldEntry && oldEntry.bytes) glyphCacheBytes = Math.max(0, glyphCacheBytes - oldEntry.bytes);
     }
     return entry;
+}
+
+function trimGlyphCache(maxBytes) {
+    const budget = (typeof maxBytes === 'number' && isFinite(maxBytes) && maxBytes >= 0) ? maxBytes : 0;
+    let evicted = 0;
+    if (budget === 0) {
+        evicted = glyphCache.size;
+        glyphCache.clear();
+        glyphCacheBytes = 0;
+        return evicted;
+    }
+    while (glyphCache.size > 0 && glyphCacheBytes > budget) {
+        const oldestKey = glyphCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldEntry = glyphCache.get(oldestKey);
+        glyphCache.delete(oldestKey);
+        if (oldEntry && oldEntry.bytes) glyphCacheBytes = Math.max(0, glyphCacheBytes - oldEntry.bytes);
+        evicted++;
+    }
+    return evicted;
+}
+
+function getGlyphCacheStats() {
+    return {
+        entries: glyphCache.size,
+        bytes: glyphCacheBytes,
+        maxEntries: GLYPH_CACHE_MAX,
+        maxBytes: GLYPH_CACHE_MAX_BYTES,
+    };
 }
 
 function getDynamicHandle(familyName, pxSize) {
@@ -1460,6 +1497,7 @@ function installStockBmwFonts(fontsMod, opts) {
         bmwTtfLg = ttfLg || ttfRg;
         Object.keys(dynHandleCache).forEach((k) => { delete dynHandleCache[k]; });
         glyphCache.clear();
+        glyphCacheBytes = 0;
         activeSource = 'bmw_stock_ttf';
         activeFontDir = foundDir;
         lastFontError = '';
@@ -1498,6 +1536,8 @@ module.exports = {
     warmupCommonCjkGlyphs,
     getFontSource,
     getFontStatus,
+    trimGlyphCache,
+    getGlyphCacheStats,
     _resetLegacyCjkIndexForTest,
     _getLegacyCjkIndexState,
 };

@@ -254,7 +254,13 @@ class VehicleProfile {
             } else {
                 if (!this.bevOnlySince) this.bevOnlySince = now;
                 const explicitNoFuelRange = (typeof t.frangeKm === 'number' && isFinite(t.frangeKm) && t.frangeKm === 0);
-                if (explicitNoFuelRange || (now - this.bevOnlySince >= 3000)) {
+                const earlyBevStartup = Boolean(
+                    typeof t.erangeKm === 'number' && isFinite(t.erangeKm) && t.erangeKm > 0 &&
+                    (t.frangeKm === null || t.frangeKm === undefined) &&
+                    oilVal === null && coolVal === null && rpmVal === 0 &&
+                    (t.gear === null || t.gear === undefined)
+                );
+                if (explicitNoFuelRange || earlyBevStartup || (now - this.bevOnlySince >= 3000)) {
                     this.detectedType = 'bev';
                 } else if (!this.detectedType) {
                     this.detectedType = 'phev';

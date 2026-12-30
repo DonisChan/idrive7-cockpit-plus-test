@@ -547,7 +547,9 @@ class CidVisionClient {
             this.state.lane.rgba = null;
             this.state.lane.lanes = [];
         }
-        const rJunc = raw.laneEpoch !== undefined && raw.laneEpoch !== this._laneEpoch ? {} : (raw.junction || {});
+        // Keep active real-view junction decoupled from transient laneEpoch bumps
+        // so minor distance/road updates never flash-clear the right BC junction card.
+        const rJunc = raw.junction || {};
         const image = this.state.junction;
         if (rJunc.active && rJunc.w > 0 && rJunc.h > 0 && rJunc.hash) {
             if (String(rJunc.hash) !== image.hash || !image.rgba) {

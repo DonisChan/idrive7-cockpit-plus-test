@@ -684,6 +684,55 @@ const DEFAULT_WING_GEOM = {
     bottomY: WING_BOTTOM_Y,
 };
 
+// M Cluster Normal Mode right-wing circular tachometer pocket (1920x720 world coordinates;
+// calibrated against real-car M Normal cluster photo: clears outer 8..0 tach arc & inner map bezel, bottom <= 592).
+const M_NORMAL_WING_GEOM = {
+    top: [
+        [1270, 114], [1330, 110], [1400, 112], [1468, 122], [1525, 138],
+    ],
+    handleBottom: [
+        [1270, 114], [1276, 126], [1310, 134], [1364, 144], [1388, 156],
+    ],
+    outer: [
+        [138, 1525], [160, 1572], [190, 1618], [225, 1656], [265, 1690],
+        [305, 1716], [348, 1732], [385, 1734], [425, 1722], [465, 1700],
+        [505, 1672], [545, 1638], [575, 1606], [592, 1574],
+    ],
+    inner: [
+        [156, 1388], [185, 1408], [225, 1438], [268, 1468], [312, 1494],
+        [356, 1508], [398, 1496], [448, 1476], [500, 1452], [550, 1430], [592, 1412],
+    ],
+    bottomY: 592,
+};
+
+// M Cluster Sport/Track Bracket Mode right info pocket (1920x720 world coordinates;
+// calibrated against real-car M Bracket photo: right of slanted tach bar, encloses TOTAL/RANGE/TANK/FUEL pocket).
+const M_BRACKET_WING_GEOM = {
+    top: [
+        [1410, 118], [1480, 124], [1560, 136], [1645, 154], [1725, 178],
+    ],
+    handleBottom: [
+        [1410, 118], [1416, 132], [1430, 148], [1448, 168], [1464, 188],
+    ],
+    outer: [
+        [178, 1725], [210, 1775], [250, 1815], [295, 1842], [345, 1852],
+        [395, 1844], [445, 1824], [495, 1794], [540, 1756], [575, 1716], [592, 1678],
+    ],
+    inner: [
+        [188, 1464], [230, 1484], [275, 1502], [320, 1514], [368, 1516],
+        [420, 1506], [472, 1488], [525, 1466], [570, 1446], [592, 1436],
+    ],
+    bottomY: 592,
+};
+
+const M_BRACKET_DEFAULT_OFFSET = { dx: 116, dy: 0 };
+
+let _lastBackdropCache = { coverRef: null, key: '', buf: null };
+
+function clearBackdropModuleCache() {
+    _lastBackdropCache = { coverRef: null, key: '', buf: null };
+}
+
 function buildWingMaskMeta(g) {
     let minTopY = g.outer[0][0];
     for (let i = 0; i < g.top.length; i++) {
@@ -761,18 +810,28 @@ function evalWingLeftMask(g, m, wx, wy, innerX) {
  */
 function buildStockBackdrop(cover, cw, ch, opts) {
     if (!cover || !cover.d || !cover.w || !cover.h) return null;
-    const g = DEFAULT_WING_GEOM;
     const o = opts || {};
+    const g = (o.geom && o.geom.top && o.geom.outer && o.geom.inner) ? o.geom : DEFAULT_WING_GEOM;
+    const geomId = o.geomId ? String(o.geomId) : 'std';
     const ox = typeof o.ox === 'number' ? o.ox : 1244;
     const oy = typeof o.oy === 'number' ? o.oy : 88;
-    const vx = typeof o.vx === 'number' ? o.vx : 220; // foreground cover & text local center (world 1464)
-    const vy = typeof o.vy === 'number' ? o.vy : 252; // foreground local vertical center
+    const dispW = (typeof o.dispW === 'number' && o.dispW > 0) ? o.dispW : cw;
+    const dispH = (typeof o.dispH === 'number' && o.dispH > 0) ? o.dispH : ch;
+    const vx = typeof o.vx === 'number' ? o.vx : 220; // foreground cover & text local center in dispW coords
+    const vy = typeof o.vy === 'number' ? o.vy : 252; // foreground local vertical center in dispH coords
     const peakArtAlpha = (typeof o.peakAlpha === 'number' && isFinite(o.peakAlpha))
         ? Math.max(10, Math.min(255, Math.round(o.peakAlpha)))
         : 98;
+    const solidBaseAlpha = (typeof o.solidBaseAlpha === 'number' && isFinite(o.solidBaseAlpha) && o.solidBaseAlpha > 0)
+        ? Math.max(0, Math.min(255, Math.round(o.solidBaseAlpha)))
+        : 0;
+    const artCenterX = (typeof o.artCenterX === 'number' && isFinite(o.artCenterX)) ? o.artCenterX : 1552;
+    const artCenterY = (typeof o.artCenterY === 'number' && isFinite(o.artCenterY)) ? o.artCenterY : 344;
     const noVignette = Boolean(o.noVignette);
-    const cacheKey = [cw, ch, ox, oy, vx, vy, peakArtAlpha, noVignette ? 1 : 0].join(':');
-    if (cover._backdrop && cover._backdropKey === cacheKey) return cover._backdrop;
+    const cacheKey = [cw, ch, dispW, dispH, ox, oy, vx, vy, peakArtAlpha, solidBaseAlpha, artCenterX, artCenterY, noVignette ? 1 : 0, geomId].join(':');
+    if (_lastBackdropCache.coverRef === cover && _lastBackdropCache.key === cacheKey && _lastBackdropCache.buf) {
+        return _lastBackdropCache.buf;
+    }
 
     const s = cover.w;
     const sh = cover.h;
@@ -806,40 +865,45 @@ function buildStockBackdrop(cover, cw, ch, opts) {
     }
 
     const out = Buffer.alloc(cw * ch * 4);
-    // Span zoomed artwork generously over the whole Power % gauge face centered at world (1552, 344)
     const artW = 524;
     const artH = 524;
-    const artX0World = 1552 - Math.round(artW / 2);
-    const artY0World = 344 - Math.round(artH / 2);
+    const artX0World = artCenterX - Math.round(artW / 2);
+    const artY0World = artCenterY - Math.round(artH / 2);
     const srcSpanX = (s - 1) / artW;
     const srcSpanY = (sh - 1) / artH;
     const rxVig = 124;
     const ryVig = 148;
+    const scaleX = dispW / cw;
+    const scaleY = dispH / ch;
+    const aaPad = Math.max(3, Math.round(3 * Math.max(scaleX, scaleY)));
     const m = buildWingMaskMeta(g);
+    const vigMinWx = (typeof o.vigMinWx === 'number' && isFinite(o.vigMinWx)) ? o.vigMinWx : 1276;
 
     for (let y = 0; y < ch; y++) {
-        const wy = oy + y;
+        const ly = (scaleY === 1) ? y : ((y + 0.5) * scaleY);
+        const wy = oy + ly;
         const rowOut = y * cw;
-        const vdy = (y - vy) / ryVig;
+        const vdy = (ly - vy) / ryVig;
 
         const inYBand = wy >= m.minY && wy <= m.botY;
-        const botAa = inYBand ? smoothstep(m.botY, m.botY - 3, wy) : 0;
+        const botAa = inYBand ? smoothstep(m.botY, m.botY - aaPad, wy) : 0;
         const innerX = inYBand ? pwl(g.inner, wy) : 9999;
         const outerX = inYBand ? pwl(g.outer, wy) : -1;
 
         for (let x = 0; x < cw; x++) {
-            const wx = ox + x;
+            const lx = (scaleX === 1) ? x : ((x + 0.5) * scaleX);
+            const wx = ox + lx;
 
-            let artR = 0, artG = 0, artB = 0, artA = 0;
+            let artR = 0, artG = 0, artB = 0, artA = 0, wingMask = 0;
             if (inYBand && wx <= outerX) {
                 const topY = evalWingTopY(g, m, wx);
                 if (wy >= topY) {
                     const leftMask = evalWingLeftMask(g, m, wx, wy, innerX);
                     if (leftMask > 0.005) {
-                        const topAa = smoothstep(topY, topY + 3, wy);
-                        const rightAa = smoothstep(outerX, outerX - 3, wx);
-                        const mask = topAa * botAa * rightAa * leftMask;
-                        if (mask > 0.005) {
+                        const topAa = smoothstep(topY, topY + aaPad, wy);
+                        const rightAa = smoothstep(outerX, outerX - aaPad, wx);
+                        wingMask = topAa * botAa * rightAa * leftMask;
+                        if (wingMask > 0.005) {
                             const sx = Math.max(0, Math.min(s - 1, (wx - artX0World) * srcSpanX));
                             const sy = Math.max(0, Math.min(sh - 1, (wy - artY0World) * srcSpanY));
                             const ix0 = Math.floor(sx);
@@ -862,28 +926,29 @@ function buildStockBackdrop(cover, cw, ch, opts) {
                             artR = blurred[o00] * w00 + blurred[o10] * w10 + blurred[o01] * w01 + blurred[o11] * w11;
                             artG = blurred[o00 + 1] * w00 + blurred[o10 + 1] * w10 + blurred[o01 + 1] * w01 + blurred[o11 + 1] * w11;
                             artB = blurred[o00 + 2] * w00 + blurred[o10 + 2] * w10 + blurred[o01 + 2] * w01 + blurred[o11 + 2] * w11;
-                            artA = peakArtAlpha * mask;
+                            artA = peakArtAlpha * wingMask;
                         }
                     }
                 }
             }
 
             // Compact local dark shadow behind foreground cover, title, artist, and bar ONLY (never darkens outer wing edges!)
-            const vdx = (x - vx) / rxVig;
+            const vdx = (lx - vx) / rxVig;
             const vDist = Math.sqrt(vdx * vdx + vdy * vdy);
-            const vigFade = (!noVignette && vDist < 1 && wx >= 1276) ? smoothstep(1.0, 0.25, vDist) : 0;
+            const vigFade = (!noVignette && vDist < 1 && wx >= vigMinWx) ? smoothstep(1.0, 0.25, vDist) : 0;
+            const baseA = (solidBaseAlpha > 0 && wingMask > 0.005) ? ((solidBaseAlpha / 255) * wingMask) : 0;
 
-            if (artA <= 0.5 && vigFade <= 0.005) continue;
+            if (artA <= 0.5 && vigFade <= 0.005 && baseA <= 0.004) continue;
 
             const artDim = 1 - 0.72 * vigFade;
             const dArtA = (artA / 255) * artDim;
-            const darkA = 0.46 * vigFade;
+            const darkA = Math.max(0.46 * vigFade, baseA);
             const outA = darkA + dArtA * (1 - darkA);
             if (outA <= 0.002) continue;
 
-            const sr = Math.round((4 * darkA + artR * dArtA * (1 - darkA)) / outA);
-            const sg = Math.round((7 * darkA + artG * dArtA * (1 - darkA)) / outA);
-            const sb = Math.round((12 * darkA + artB * dArtA * (1 - darkA)) / outA);
+            const sr = Math.round((7 * darkA + artR * dArtA * (1 - darkA)) / outA);
+            const sg = Math.round((12 * darkA + artG * dArtA * (1 - darkA)) / outA);
+            const sb = Math.round((20 * darkA + artB * dArtA * (1 - darkA)) / outA);
 
             const oo = (rowOut + x) * 4;
             out[oo] = sr;
@@ -893,8 +958,54 @@ function buildStockBackdrop(cover, cw, ch, opts) {
         }
     }
 
-    cover._backdrop = out;
-    cover._backdropKey = cacheKey;
+    _lastBackdropCache = { coverRef: cover, key: cacheKey, buf: out };
+    return out;
+}
+
+/**
+ * Render a feathered solid dark wing backing (e.g. M Bracket pocket occlusion over BMW's native card)
+ * without requiring album art.
+ */
+function buildSolidWingBacking(cw, ch, opts) {
+    const o = opts || {};
+    const g = (o.geom && o.geom.top && o.geom.outer && o.geom.inner) ? o.geom : DEFAULT_WING_GEOM;
+    const ox = typeof o.ox === 'number' ? o.ox : 1244;
+    const oy = typeof o.oy === 'number' ? o.oy : 88;
+    const dispW = (typeof o.dispW === 'number' && o.dispW > 0) ? o.dispW : cw;
+    const dispH = (typeof o.dispH === 'number' && o.dispH > 0) ? o.dispH : ch;
+    const peakAlpha = (typeof o.solidBaseAlpha === 'number' && isFinite(o.solidBaseAlpha))
+        ? Math.max(0, Math.min(255, Math.round(o.solidBaseAlpha)))
+        : 240;
+    const rgb = Array.isArray(o.rgb) && o.rgb.length >= 3 ? o.rgb : [7, 12, 20];
+    const out = Buffer.alloc(cw * ch * 4);
+    if (peakAlpha <= 0) return out;
+    const scaleX = dispW / cw;
+    const scaleY = dispH / ch;
+    const aaPad = Math.max(4, Math.round(4 * Math.max(scaleX, scaleY)));
+    const m = buildWingMaskMeta(g);
+    for (let y = 0; y < ch; y++) {
+        const wy = oy + ((scaleY === 1) ? y : ((y + 0.5) * scaleY));
+        if (wy < m.minY || wy > m.botY) continue;
+        const botAa = smoothstep(m.botY, m.botY - aaPad, wy);
+        const innerX = pwl(g.inner, wy);
+        const outerX = pwl(g.outer, wy);
+        const rowOut = y * cw;
+        for (let x = 0; x < cw; x++) {
+            const wx = ox + ((scaleX === 1) ? x : ((x + 0.5) * scaleX));
+            if (wx > outerX) continue;
+            const topY = evalWingTopY(g, m, wx);
+            if (wy < topY) continue;
+            const leftMask = evalWingLeftMask(g, m, wx, wy, innerX);
+            if (leftMask <= 0.005) continue;
+            const mask = smoothstep(topY, topY + aaPad, wy) * botAa * smoothstep(outerX, outerX - aaPad, wx) * leftMask;
+            if (mask <= 0.005) continue;
+            const oo = (rowOut + x) * 4;
+            out[oo] = rgb[0];
+            out[oo + 1] = rgb[1];
+            out[oo + 2] = rgb[2];
+            out[oo + 3] = Math.min(255, Math.round(peakAlpha * mask));
+        }
+    }
     return out;
 }
 
@@ -988,5 +1099,11 @@ module.exports = {
     DEFAULT_COVER_SOCK,
     setCoverProbe,
     buildStockBackdrop,
+    buildSolidWingBacking,
+    clearBackdropModuleCache,
+    DEFAULT_WING_GEOM,
+    M_NORMAL_WING_GEOM,
+    M_BRACKET_WING_GEOM,
+    M_BRACKET_DEFAULT_OFFSET,
     buildWingJunctionImage,
 };

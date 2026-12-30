@@ -57,7 +57,7 @@ class EfficiencyTracker {
                     if (delta > 0 && delta < 40000) {
                         this.injAccCounts += delta;
                         this.injAccDtS += dtS;
-                        if (this.injAccDtS >= 0.20) {
+                        if (this.injAccDtS >= 0.12) {
                             this.injFlowUlPerSec = this.injAccCounts / this.injAccDtS;
                             this.injRateT = nowMs;
                             this.injAccCounts = 0;
@@ -66,7 +66,7 @@ class EfficiencyTracker {
                     }
                     this.lastInjRaw = injRaw;
                     this.lastInjChangeT = nowMs;
-                } else if (dtS >= 0.9 && injRaw === this.lastInjRaw) {
+                } else if (dtS >= 0.45 && injRaw === this.lastInjRaw) {
                     // Counter stopped advancing (DFCO coasting or engine off)
                     this.injFlowUlPerSec = 0;
                     this.injRateT = nowMs;
@@ -126,10 +126,16 @@ class EfficiencyTracker {
             lPerHour = (this.lastBcL100 * speedKmh) / 100;
         }
 
-        // 1) Raw instantaneous EV efficiency (returns null when stopped so UI displays '--- mi/kWh')
+        // 1) Raw instantaneous EV efficiency (returns null when stopped/missing so UI displays '---';
+        //    explicit evIsRegen flag when moving with hvKw <= 0.1 so regen shows 0.0 kWh/100km instead of 5.3)
         let evInstKmPerKwh = null;
+        let evIsRegen = false;
         if (!engineOn && hvKw !== null && speedKmh > 1.5) {
-            evInstKmPerKwh = hvKw > 0.1 ? clamp(speedKmh / hvKw, 0.8, 19.0) : 19.0;
+            if (hvKw <= 0.1) {
+                evIsRegen = true;
+            } else {
+                evInstKmPerKwh = clamp(speedKmh / hvKw, 0.1, 200.0);
+            }
         }
         const evKmPerKwh = evInstKmPerKwh;
 
@@ -167,12 +173,13 @@ class EfficiencyTracker {
             ? clamp((this.tripFuelL / this.tripDistKm) * 100, 0.5, 99.9)
             : null;
         const tripAvgEvKmPerKwh = (this.tripEvDistKm >= 0.05 && this.tripEvKwh > 0.002)
-            ? clamp(this.tripEvDistKm / this.tripEvKwh, 0.8, 19.0)
+            ? clamp(this.tripEvDistKm / this.tripEvKwh, 0.1, 200.0)
             : null;
 
         return {
             evKmPerKwh,
             evInstKmPerKwh,
+            evIsRegen,
             fuelLPer100km,
             fuelInstLPer100km,
             lPerHour,

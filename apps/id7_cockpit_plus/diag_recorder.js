@@ -135,6 +135,52 @@ function sanitizeCgroup(cg) {
     return out;
 }
 
+function sanitizeRwDiag(rw) {
+    if (!rw || typeof rw !== 'object') return null;
+    const allowPage = { media: 1, trip: 1, tpms: 1, charging: 1, junction3d: 1, off: 1, '': 1 };
+    const allowAct = { switch: 1, hide: 1, coalesced_blocked: 1, delivered_after_block: 1, '': 1 };
+    const tStr = String(rw.target || 'off');
+    const dStr = String(rw.delivered || 'off');
+    const rawH = Array.isArray(rw.history) ? rw.history.slice(-8) : [];
+    const history = [];
+    for (let i = 0; i < rawH.length; i++) {
+        const h = rawH[i];
+        if (!h || typeof h !== 'object') continue;
+        const ht = String(h.target || 'off');
+        const hd = String(h.delivered || 'off');
+        const ha = String(h.action || '');
+        history.push({
+            ts: safeInt(h.ts),
+            seq: safeInt(h.seq),
+            target: allowPage[ht] ? ht : 'off',
+            delivered: allowPage[hd] ? hd : 'off',
+            blocked: Boolean(h.blocked),
+            action: allowAct[ha] ? ha : '',
+            switchMode: /^(visible_flip|first_paint|hide|)$/.test(String(h.switchMode || '')) ? String(h.switchMode || '') : '',
+            drawMs: safeInt(h.drawMs),
+            diffMs: safeInt(h.diffMs),
+            uploadB: safeInt(h.uploadB),
+            fgB: safeInt(h.fgB),
+            backdropB: safeInt(h.backdropB),
+            reentrant: Boolean(h.reentrant),
+            backdrop: Boolean(h.backdrop),
+            viaDrain: Boolean(h.viaDrain),
+            unblockObs: /^(drain|observed|unknown|)$/.test(String(h.unblockObs || '')) ? String(h.unblockObs || '') : '',
+            curBufB: safeInt(h.curBufB),
+            pendingImgB: safeInt(h.pendingImgB),
+        });
+    }
+    return {
+        seq: safeInt(rw.seq),
+        target: allowPage[tStr] ? tStr : 'off',
+        delivered: allowPage[dStr] ? dStr : 'off',
+        blockedPending: Boolean(rw.blockedPending),
+        lastDrawMs: safeInt(rw.lastDrawMs),
+        lastDiffMs: safeInt(rw.lastDiffMs),
+        history,
+    };
+}
+
 function sanitizeBreadcrumbSlot(slot) {
     if (!slot || typeof slot !== 'object') return null;
     const rawEv = Array.isArray(slot.events) ? slot.events.slice(-BREADCRUMB_MAX_EVENTS) : [];
@@ -187,6 +233,7 @@ function sanitizeBreadcrumbSlot(slot) {
         spikeMaxRssMB: safeInt(slot.spikeMaxRssMB),
         spikeMaxHwmMB: safeInt(slot.spikeMaxHwmMB),
         cgroup: sanitizeCgroup(slot.cgroup),
+        rwDiag: sanitizeRwDiag(slot.rwDiag),
         events,
     };
 }
@@ -303,6 +350,7 @@ class DiagRecorder {
         this.procRoot = o.procRoot || '';
         this.getIpcDiag = typeof o.getIpcDiag === 'function' ? o.getIpcDiag : null;
         this.getMediaDiag = typeof o.getMediaDiag === 'function' ? o.getMediaDiag : null;
+        this.getRwDiag = typeof o.getRwDiag === 'function' ? o.getRwDiag : null;
         this.maxRecordMs = typeof o.maxRecordMs === 'number' ? o.maxRecordMs : MAX_RECORD_MS;
         this.active = false;
         this.startedAt = 0;
@@ -761,6 +809,9 @@ class DiagRecorder {
         }
         if (evType === 'hb' || evType === 'mem_spike' || evType === 'stop' || evType === 'sleep' || evType === 'shutdown') {
             cur.cgroup = this._refreshCgroupSnapshot();
+            if (this.getRwDiag) {
+                try { cur.rwDiag = sanitizeRwDiag(this.getRwDiag()); } catch (e) { /* ignore */ }
+            }
         }
         cur.events.push(this._buildBreadcrumbEvent(evType, stopReason, now));
         while (cur.events.length > BREADCRUMB_MAX_EVENTS) cur.events.shift();
@@ -926,29 +977,44 @@ class DiagRecorder {
         this._updateBreadcrumb('mem_spike', '', now, true);
         this._smapsInFlight = true;
         perfSampler.readSmapsRollupAsync((rollup) => {
-            if (smapsGen === this._smapsGen) this._smapsInFlight = false;
-            if (!this.active || this.session !== sid || smapsGen !== this._smapsGen) return;
-            let heapSpaces = null;
-            if (typeof v8.getHeapSpaceStatistics === 'function') {
-                try {
-                    const raw = v8.getHeapSpaceStatistics();
-                    heapSpaces = [];
-                    for (let i = 0; i < raw.length; i++) {
-                        const s = raw[i];
-                        heapSpaces.push({
-                            space: s.space_name,
-                            usedMB: Math.round((s.space_used_size || 0) / 1048576),
-                            sizeMB: Math.round((s.space_size || 0) / 1048576),
-                        });
-                    }
-                } catch (e) { heapSpaces = null; }
+            const emitDetail = (topVmas) => {
+                if (smapsGen === this._smapsGen) this._smapsInFlight = false;
+                if (!this.active || this.session !== sid || smapsGen !== this._smapsGen) return;
+                let heapSpaces = null;
+                if (typeof v8.getHeapSpaceStatistics === 'function') {
+                    try {
+                        const raw = v8.getHeapSpaceStatistics();
+                        heapSpaces = [];
+                        for (let i = 0; i < raw.length; i++) {
+                            const s = raw[i];
+                            heapSpaces.push({
+                                space: s.space_name,
+                                usedMB: Math.round((s.space_used_size || 0) / 1048576),
+                                sizeMB: Math.round((s.space_size || 0) / 1048576),
+                            });
+                        }
+                    } catch (e) { heapSpaces = null; }
+                }
+                const payload = {
+                    id: spikeId,
+                    smapsRollup: rollup,
+                    heapSpaces: heapSpaces || 'unavailable',
+                };
+                if (topVmas && topVmas.status === 'ok' && Array.isArray(topVmas.top) && topVmas.top.length) {
+                    payload.topVmas = topVmas.top;
+                }
+                this.recordEvent('mem_spike_detail', payload, Date.now());
+                this.flush(Date.now());
+            };
+            if (!this.active || this.session !== sid || smapsGen !== this._smapsGen) {
+                if (smapsGen === this._smapsGen) this._smapsInFlight = false;
+                return;
             }
-            this.recordEvent('mem_spike_detail', {
-                id: spikeId,
-                smapsRollup: rollup,
-                heapSpaces: heapSpaces || 'unavailable',
-            }, Date.now());
-            this.flush(Date.now());
+            if (typeof perfSampler.readTopVmasAsync === 'function') {
+                perfSampler.readTopVmasAsync((vmas) => emitDetail(vmas), this.procRoot);
+            } else {
+                emitDetail(null);
+            }
         }, this.procRoot);
     }
 
@@ -1712,11 +1778,12 @@ class DiagRecorder {
         }
     }
 
-    recordShutdownSnapshot(summary, mediaTracker, nowMs) {
+    recordShutdownSnapshot(summary, mediaTracker, nowMs, reason) {
         if (!this.active) return false;
         const now = typeof nowMs === 'number' ? nowMs : Date.now();
         const mem = process.memoryUsage();
         const sum = summary || {};
+        const safeReason = (typeof reason === 'string' && /^[A-Za-z0-9_.:-]{1,48}$/.test(reason)) ? reason : undefined;
         const coverCacheBytes = (mediaTracker && Array.isArray(mediaTracker.coverCache))
             ? mediaTracker.coverCache.reduce((n, c) => n + (c && c.cover && c.cover.d ? c.cover.d.byteLength : 0), 0)
             : 0;
@@ -1724,6 +1791,7 @@ class DiagRecorder {
             ? mediaTracker._mpRawCoverBytes()
             : 0;
         this.recordEvent('shutdown', {
+            reason: safeReason,
             rssMB: Math.round(mem.rss / 1048576),
             heapMB: Math.round(mem.heapUsed / 1048576),
             heapTotalMB: Math.round(mem.heapTotal / 1048576),
@@ -1732,6 +1800,7 @@ class DiagRecorder {
             layerKB: sum.layerKB || undefined,
             marquee: sum.marqueeStats || undefined,
             packets: sum.imageStats || undefined,
+            rwDiag: sum.rwDiag || undefined,
             coverCacheKB: Math.round(coverCacheBytes / 1024),
             coverPeakKB: this._coverPeakKB || 0,
             mpRawCoverKB: Math.round(mpRawCoverBytes / 1024),
