@@ -2247,6 +2247,40 @@ function testV01011Customizations() {
   } finally {
     try { fs.unlinkSync(tmpStale); } catch (e) {}
   }
+
+  // 8. v0.10.13: instant fuel cap at 30.0 L/100km & avg line layer z-order above GPU boomerang bar
+  const { EfficiencyTracker } = require(path.join(builtJsDir, 'efficiency.js'));
+  const effCap = new EfficiencyTracker();
+  const capped = effCap.update({ speedKmh: 10, rpm: 2200, engineOn: true, dmeFuelLh: 12.0 }, 1000);
+  assert.strictEqual(capped.fuelLPer100km, 30.0, 'instant fuel must cap at 30.0 L/100km');
+  assert.strictEqual(capped.fuelInstLPer100km, 30.0, 'fuelInstLPer100km must cap at 30.0 L/100km');
+
+  const zEffects = [];
+  const zImages = [];
+  const rZ = new OverlayRenderer({ allowPanel: true, log: { info() {}, warn() {}, error() {}, debug() {} } });
+  rZ.cr = {
+    ready: true, targets: 'panel,hud', hostLayers: true, hostMask: true, renderState: true, texts: true, blocked: false,
+    on() {},
+    image(spec) { zImages.push(spec); return 10 + zImages.length; },
+    effect(spec) { zEffects.push(spec); return 100 + zEffects.length; },
+    uniform() {},
+    set() {},
+    pixels() { return true; },
+    drop() {},
+    close() {},
+  };
+  rZ.ready = true; rZ.connected = true; rZ.crRenderState = true;
+  rZ.render({
+    units: resolveUnits({ unitSystem: 'metric' }, {}),
+    profile: { vehicleType: 'ice', isEv: false, mode: 'gas_warm', isCold: false },
+    efficiency: { fuelLPer100km: 12.0, fuelBarLPer100km: 12.0, isDfco: false },
+    telemetry: { speedKmh: 60, rpm: 2000, gear: 4, stage: 'D', avgFuelL100: 8.5, media: { active: false }, tpms: {} },
+  }, { enabled: true, rightWidgetMode: 'trip' }, 2000);
+  assert.strictEqual(zEffects.length, 1, 'trip GPU boomerang effect must be created');
+  assert.strictEqual(zEffects[0].z, 11, 'GPU boomerang bar must sit at z=11 below rw_trip');
+  const rwTripSpec = zImages.find((sp) => sp && sp.w === 432 && sp.h === 408);
+  assert.ok(rwTripSpec && rwTripSpec.z === 12, 'rw_trip (avg line + ticks) must sit at z=12 above GPU boomerang bar');
+  rZ.close();
 }
 
 async function main() {

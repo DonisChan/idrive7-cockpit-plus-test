@@ -2775,7 +2775,7 @@ class OverlayRenderer {
         const r = this._clampEffectRect({ x: rwRect.x + boxLeft, y: rwRect.y + boxTop, w: boxW, h: boxH });
         if (!this._tripBoomerangGpu) {
             const ref = this.cr.effect({
-                target: 'panel', klass: 'overlay', z: 12,
+                target: 'panel', klass: 'overlay', z: 11,
                 x: r.x, y: r.y, w: r.w, h: r.h, visible: false, contend: false,
                 blend: 'alpha', fs: TRIP_BOOMERANG_FS,
             });
@@ -4987,7 +4987,7 @@ class OverlayRenderer {
                     : { x: rwRect.x + RW_FG_OX, y: rwRect.y + RW_FG_OY, w: RW_FG_W, h: RW_FG_H };
                 const lRw = this._ensureOrLocal(
                     targetLayerName,
-                    Object.assign({ target: 'panel', visible: false, z: 11, sharedCanvas: !isAuxLayer }, rwFgRect)
+                    Object.assign({ target: 'panel', visible: false, z: targetLayerName === 'rw_trip' ? 12 : 11, sharedCanvas: !isAuxLayer }, rwFgRect)
                 );
                 this._ensureLayerCanvas(lRw);
                 const targetChanged = rightWidgetPage !== this._rwTargetPage;
@@ -5346,7 +5346,7 @@ class OverlayRenderer {
                         }
                     } else {
                         const fuelM = (units && units.fuelEffUnit) || 'mpg_us';
-                        const maxS = fuelM === 'l_100km' ? 20 : (fuelM === 'km_l' ? 30 : 90);
+                        const maxS = fuelM === 'l_100km' ? 30 : (fuelM === 'km_l' ? 30 : 90);
                         const higherB = fuelM !== 'l_100km';
                         const barFuel = (dispEff && typeof dispEff.fuelBarLPer100km === 'number' && isFinite(dispEff.fuelBarLPer100km)) ? dispEff.fuelBarLPer100km : (dispEff && dispEff.fuelLPer100km);
                         if (dispEff && dispEff.isDfco) {
@@ -7189,7 +7189,7 @@ class OverlayRenderer {
             else if (evMode === 'km_kwh') scale = { max: 20, mid: '10', top: '20', unit: 'km/kWh', higherBetter: true };
             else scale = { max: 20, mid: '10', top: '20', unit: 'mi/kWh', higherBetter: true };
         } else {
-            if (fuelMode === 'l_100km') scale = { max: 20, mid: '10', top: '20', unit: 'l/100km', higherBetter: false };
+            if (fuelMode === 'l_100km') scale = { max: 30, mid: '15', top: '30', unit: 'l/100km', higherBetter: false };
             else if (fuelMode === 'km_l') scale = { max: 30, mid: '15', top: '30', unit: 'km/L', higherBetter: true };
             else if (fuelMode === 'mpg_uk') scale = { max: 90, mid: '45', top: '90', unit: 'MPG UK', higherBetter: true };
             else scale = { max: 90, mid: '45', top: '90', unit: 'MPG', higherBetter: true };

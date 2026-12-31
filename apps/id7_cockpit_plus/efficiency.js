@@ -57,8 +57,13 @@ class EfficiencyTracker {
                     if (delta > 0 && delta < 40000) {
                         this.injAccCounts += delta;
                         this.injAccDtS += dtS;
-                        if (this.injAccDtS >= 0.12) {
-                            this.injFlowUlPerSec = this.injAccCounts / this.injAccDtS;
+                        if (this.injAccDtS >= 0.20) {
+                            const rawRate = this.injAccCounts / this.injAccDtS;
+                            if (this.injFlowUlPerSec !== null && this.injFlowUlPerSec > 0 && (nowMs - this.injRateT) <= 1500) {
+                                this.injFlowUlPerSec = this.injFlowUlPerSec * 0.35 + rawRate * 0.65;
+                            } else {
+                                this.injFlowUlPerSec = rawRate;
+                            }
                             this.injRateT = nowMs;
                             this.injAccCounts = 0;
                             this.injAccDtS = 0;
@@ -120,10 +125,10 @@ class EfficiencyTracker {
             lPerHour = Math.max(0, (this.injFlowUlPerSec * this.ulPerCount * 3600) / 1e6);
         } else if (dmeFuelLh !== null) {
             lPerHour = Math.max(0, dmeFuelLh);
-        } else if (injFresh) {
-            lPerHour = Math.max(0, (this.injFlowUlPerSec * this.ulPerCount * 3600) / 1e6);
         } else if (this.lastBcL100 !== null && speedKmh > 3) {
             lPerHour = (this.lastBcL100 * speedKmh) / 100;
+        } else if (injFresh) {
+            lPerHour = Math.max(0, (this.injFlowUlPerSec * this.ulPerCount * 3600) / 1e6);
         }
 
         // 1) Raw instantaneous EV efficiency (returns null when stopped/missing so UI displays '---';
@@ -145,10 +150,11 @@ class EfficiencyTracker {
         let fuelLPer100km = null;
         if (engineOn && speedKmh > 1.5) {
             if (lPerHour !== null) {
-                fuelInstLPer100km = clamp((lPerHour / speedKmh) * 100, 0, 99.9);
-                fuelLPer100km = clamp(fuelInstLPer100km, 0.5, 99.9);
+                const effSpeed = Math.max(speedKmh, 4.5);
+                fuelInstLPer100km = clamp((lPerHour / effSpeed) * 100, 0, 30.0);
+                fuelLPer100km = clamp(fuelInstLPer100km, 0.5, 30.0);
             } else if (this.lastBcL100 !== null) {
-                fuelLPer100km = clamp(this.lastBcL100, 0.5, 99.9);
+                fuelLPer100km = clamp(this.lastBcL100, 0.5, 30.0);
             }
         }
 
