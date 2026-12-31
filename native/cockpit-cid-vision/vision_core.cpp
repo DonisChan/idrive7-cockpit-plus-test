@@ -55,6 +55,12 @@ inline bool isGoogleMapsTeal(uint8_t r, uint8_t g, uint8_t b) {
            std::abs((int)g - (int)b) <= 22;
 }
 
+inline bool isBaiduExpresswayGreen(uint8_t r, uint8_t g, uint8_t b) {
+    // Baidu expressway/ramp green header (clearly separated from Google Maps teal where |g - b| <= 22)
+    return r <= 70 && g >= 115 && g <= 215 && b <= 135 &&
+           ((int)g - (int)r >= 55) && ((int)g - (int)b >= 28);
+}
+
 bool hasCarplayDock(const uint8_t *frame, uint32_t fw, uint32_t fh, PixelFormat fmt, int side) {
     if (!frame || fw < 320 || fh < 180 || (side != 1 && side != 2)) return false;
     const int dx0 = (side == 1) ? 2 : (int)(fw * 0.928f);
@@ -115,6 +121,11 @@ inline bool isDeepJunctionAccent(uint8_t r, uint8_t g, uint8_t b) {
 inline bool isSchematicArrowAccent(uint8_t r, uint8_t g, uint8_t b) {
     // Bright yellow route arrow (R>190, G>155, B<105) or crisp white lane border (luma>215)
     return (r > 190 && g > 155 && b < 105) || (r > 215 && g > 215 && b > 215);
+}
+
+inline bool isNightBlueGuideAccent(uint8_t r, uint8_t g, uint8_t b) {
+    // Glowing blue elevated-road / overpass guidance ribbon in nighttime 3D diagrams
+    return b >= 145 && ((int)b - (int)r >= 70) && ((int)b - (int)g >= 20) && r <= 115;
 }
 
 inline RoiPct mirrorRoiX(const RoiPct &roi) {
@@ -824,6 +835,7 @@ bool tryExtractJunctionRect(const uint8_t *frame, uint32_t fw, uint32_t fh, Pixe
     int deepAccentPixels = 0;
     int darkRoadPixels = 0;
     int arrowAccentPixels = 0;
+    int blueGuidePixels = 0;
     int totalSamples = 0;
     int upperLumaSum = 0, upperCount = 0;
     int lowerLumaSum = 0, lowerCount = 0;
@@ -860,6 +872,7 @@ bool tryExtractJunctionRect(const uint8_t *frame, uint32_t fw, uint32_t fh, Pixe
                     if (isJunctionDiagramColor(cR, cG, cB)) deepAccentPixels++;
                     if (l < 75 && ch < 35) darkRoadPixels++;
                     if (isSchematicArrowAccent(cR, cG, cB)) arrowAccentPixels++;
+                    if (isNightBlueGuideAccent(cR, cG, cB)) blueGuidePixels++;
                     if (gy < 2) { upperLumaSum += l; upperCount++; }
                     else { lowerLumaSum += l; lowerCount++; }
                     cellSamples++;
@@ -878,6 +891,7 @@ bool tryExtractJunctionRect(const uint8_t *frame, uint32_t fw, uint32_t fh, Pixe
     const float deepAccentRatio = (float)deepAccentPixels / (float)totalSamples;
     const float roadRatio = (float)darkRoadPixels / (float)totalSamples;
     const float arrowRatio = (float)arrowAccentPixels / (float)totalSamples;
+    const float blueGuideRatio = (float)blueGuidePixels / (float)totalSamples;
     const float texRatio = texEdgeSamples > 0 ? (float)texEdgeHits / (float)texEdgeSamples : 0.0f;
     const float upperMean = upperCount > 0 ? (float)upperLumaSum / (float)upperCount : 0.0f;
     const float lowerMean = lowerCount > 0 ? (float)lowerLumaSum / (float)lowerCount : 0.0f;
@@ -941,7 +955,12 @@ bool tryExtractJunctionRect(const uint8_t *frame, uint32_t fw, uint32_t fh, Pixe
                                  r.y0 <= (int)(fh * 0.36f) &&
                                  topEdgeRatio >= 0.25f &&
                                  (roadRatio >= 0.04f || std::fabs(upperMean - lowerMean) >= 14.0f || meanChroma >= 12.0f);
-    if (!isSchematicJunction && !isChromatic3d && !isRealViewPhoto) return false;
+    // Path D: Nighttime deep-blue glowing overpass / ramp 3D diagram (no green grass or yellow arrow)
+    const bool isNightBlueOverpass3d = !requireTopSeam && blueGuideRatio >= 0.03f &&
+                                       roadRatio >= 0.12f && (richCells >= 2 || blueGuideRatio >= 0.04f) &&
+                                       borderRatio >= 0.35f &&
+                                       r.y0 <= (int)(fh * 0.36f) && topEdgeRatio >= 0.25f;
+    if (!isSchematicJunction && !isChromatic3d && !isRealViewPhoto && !isNightBlueOverpass3d) return false;
     // Reject Baidu/CarPlay top muted lane-bar sitting directly over open map (no framed 3D photo below).
     {
         int bestSeamY = -1;
@@ -995,7 +1014,7 @@ bool tryExtractJunctionRect(const uint8_t *frame, uint32_t fw, uint32_t fh, Pixe
         bottom = std::max(bottom, horizContrastRatio(r.y1 + d));
         top = std::max(top, horizContrastRatio(r.y0 + d));
     }
-    if (top < 0.32f || bottom < 0.32f || minSideBorder < 0.24f) return false;
+    if (top < 0.32f || (!isNightBlueOverpass3d && (bottom < 0.32f || minSideBorder < 0.24f))) return false;
 
     // Read the capture directly. Avoid a second full resolution RGBA crop.
     const int dstW = 320, dstH = 280;
@@ -1028,7 +1047,7 @@ bool findAdaptiveJunctionInCard(const uint8_t *frame, uint32_t fw, uint32_t fh, 
     const int cw = x1 - x0;
     if (cw < 80) return false;
 
-    const int scanY0 = std::max(card.y0 + (int)(fh * 0.10f), (int)(fh * 0.14f));
+    const int scanY0 = std::max(card.y1 - 2, std::max(card.y0 + (int)(fh * 0.08f), (int)(fh * 0.11f)));
     const int scanY1 = std::min((int)fh - 4, (int)(fh * 0.93f));
     if (scanY1 - scanY0 < (int)(fh * 0.22f)) return false;
 
@@ -1051,14 +1070,16 @@ bool findAdaptiveJunctionInCard(const uint8_t *frame, uint32_t fw, uint32_t fh, 
     };
 
     std::vector<uint8_t> rowActive((size_t)(scanY1 - scanY0), 0);
+    int blueGuideActiveRows = 0;
     for (int y = scanY0; y < scanY1; y += 2) {
-        int diagPx = 0, hiChromaPx = 0, nonBgPx = 0, texPx = 0, texTot = 0, tot = 0;
+        int diagPx = 0, hiChromaPx = 0, nonBgPx = 0, blueGuidePx = 0, texPx = 0, texTot = 0, tot = 0;
         uint8_t pR = 0, pG = 0, pB = 0;
         bool hasP = false;
         for (int x = x0; x < x1; x += 4) {
             uint8_t r, g, b;
             readRgb(frame, fw, fmt, x, y, r, g, b);
             if (isJunctionDiagramColor(r, g, b)) diagPx++;
+            if (isNightBlueGuideAccent(r, g, b)) blueGuidePx++;
             if (chromaOf(r, g, b) >= 28) hiChromaPx++;
             if (colorDistL1(r, g, b, card.bgR, card.bgG, card.bgB) > 44) nonBgPx++;
             if (hasP) {
@@ -1071,11 +1092,13 @@ bool findAdaptiveJunctionInCard(const uint8_t *frame, uint32_t fw, uint32_t fh, 
         }
         if (tot < 12) continue;
         const float diagR = (float)diagPx / (float)tot;
+        const float blueGuideR = (float)blueGuidePx / (float)tot;
         const float hiChR = (float)hiChromaPx / (float)tot;
         const float nonBgR = (float)nonBgPx / (float)tot;
         const float texR = texTot > 0 ? (float)texPx / (float)texTot : 0.0f;
+        if (blueGuideR >= 0.04f) blueGuideActiveRows++;
         // Require >=22% diagram color per row so the small ~10%-wide green [出口] exit badge in the header never triggers!
-        if (diagR >= 0.22f || (hiChR >= 0.22f && nonBgR >= 0.50f) || (nonBgR >= 0.54f && texR >= 0.14f && rowHasInnerEdge(y))) {
+        if (diagR >= 0.22f || blueGuideR >= 0.08f || (((hiChR >= 0.22f && nonBgR >= 0.50f) || (nonBgR >= 0.54f && texR >= 0.14f)) && rowHasInnerEdge(y))) {
             rowActive[(size_t)(y - scanY0)] = 1;
             if (y + 1 < scanY1) rowActive[(size_t)(y + 1 - scanY0)] = 1;
         }
@@ -1110,6 +1133,7 @@ bool findAdaptiveJunctionInCard(const uint8_t *frame, uint32_t fw, uint32_t fh, 
     // (require strong color delta or junction diagram/texture so dark bottom lane strips are never swallowed)
     auto rowNonBg = [&](int y) -> bool {
         if (y < scanY0 || y >= scanY1) return false;
+        const bool hasEdge = rowHasInnerEdge(y);
         int nb = 0, bgHits = 0, diagCnt = 0, tot = 0;
         for (int x = x0; x < x1; x += 6) {
             uint8_t r, g, b;
@@ -1118,11 +1142,11 @@ bool findAdaptiveJunctionInCard(const uint8_t *frame, uint32_t fw, uint32_t fh, 
             const bool isDiag = isJunctionDiagramColor(r, g, b);
             if (isDiag) diagCnt++;
             if (dBg <= 28) bgHits++;
-            if (isDiag || dBg > 58) nb++;
+            if (isDiag || dBg > 58 || (hasEdge && dBg > 28)) nb++;
             tot++;
         }
         if (tot == 0 || ((float)bgHits / (float)tot >= 0.40f)) return false;
-        if ((float)diagCnt / (float)tot < 0.18f && !rowHasInnerEdge(y)) return false;
+        if ((float)diagCnt / (float)tot < 0.18f && !hasEdge) return false;
         return ((float)nb / (float)tot >= 0.48f);
     };
     auto isMutedBottomLaneStripStart = [&](int y) -> bool {
@@ -1138,7 +1162,7 @@ bool findAdaptiveJunctionInCard(const uint8_t *frame, uint32_t fw, uint32_t fh, 
         if (seamTot == 0 || ((float)seamHits / (float)seamTot < 0.60f)) return false;
         const int marginW = std::max(16, (cw * 20) / 100);
         const int probeY = y + 6;
-        int flatHits = 0, flatTot = 0, chromaSum = 0, chromaTot = 0, diagCnt = 0;
+        int flatHits = 0, flatTot = 0, chromaSum = 0, lumaSum = 0, chromaTot = 0, diagCnt = 0;
         for (int sideIdx = 0; sideIdx < 2; ++sideIdx) {
             const int sx0 = sideIdx == 0 ? x0 : std::max(x0, x1 - marginW);
             const int sx1 = sideIdx == 0 ? std::min(x1, x0 + marginW) : x1;
@@ -1149,6 +1173,7 @@ bool findAdaptiveJunctionInCard(const uint8_t *frame, uint32_t fw, uint32_t fh, 
                 readRgb(frame, fw, fmt, x, probeY, r, g, b);
                 if (isJunctionDiagramColor(r, g, b)) diagCnt++;
                 chromaSum += chromaOf(r, g, b);
+                lumaSum += lumaOf(r, g, b);
                 chromaTot++;
                 if (hasPrev) {
                     if (colorDistL1(r, g, b, prevR, prevG, prevB) <= 18) flatHits++;
@@ -1159,9 +1184,27 @@ bool findAdaptiveJunctionInCard(const uint8_t *frame, uint32_t fw, uint32_t fh, 
             }
         }
         if (diagCnt > 0 || chromaTot == 0 || flatTot == 0) return false;
+        const float meanLuma = (float)lumaSum / (float)chromaTot;
+        if (meanLuma < 68.0f || meanLuma > 145.0f) return false;
         return ((float)flatHits / (float)flatTot >= 0.80f) && ((float)chromaSum / (float)chromaTot <= 24.0f);
     };
     while (jy0 > scanY0 && rowNonBg(jy0 - 1)) jy0--;
+    if (jy0 > card.y1 && jy0 - card.y1 <= (int)(fh * 0.12f)) {
+        int nb = 0, bgHits = 0, tot = 0;
+        for (int y = card.y1; y < jy0; y += 4) {
+            for (int x = x0; x < x1; x += 8) {
+                uint8_t r, g, b;
+                readRgb(frame, fw, fmt, x, y, r, g, b);
+                const int dBg = colorDistL1(r, g, b, card.bgR, card.bgG, card.bgB);
+                if (dBg <= 28) bgHits++;
+                else nb++;
+                tot++;
+            }
+        }
+        if (tot > 0 && ((float)bgHits / (float)tot < 0.40f) && ((float)nb / (float)tot >= 0.55f)) {
+            jy0 = std::max(scanY0, card.y1);
+        }
+    }
     while (jy1 < scanY1 && rowNonBg(jy1)) {
         if ((jy1 - jy0) >= (int)(fh * 0.24f) && isMutedBottomLaneStripStart(jy1)) break;
         jy1++;
@@ -1191,8 +1234,10 @@ bool findAdaptiveJunctionInCard(const uint8_t *frame, uint32_t fw, uint32_t fh, 
         }
         return tot > 0 && ((float)hits / (float)tot >= 0.35f);
     };
-    while (jx0 < jx1 - 80 && !colIsDiagram(jx0)) jx0 += 2;
-    while (jx1 > jx0 + 80 && !colIsDiagram(jx1 - 1)) jx1 -= 2;
+    if (blueGuideActiveRows < 12) {
+        while (jx0 < jx1 - 80 && !colIsDiagram(jx0)) jx0 += 2;
+        while (jx1 > jx0 + 80 && !colIsDiagram(jx1 - 1)) jx1 -= 2;
+    }
 
     // Require junction band to start in upper 42% of frame and attach near the guidance header
     if (jy0 > (int)(fh * 0.42f)) return false;
@@ -1258,7 +1303,6 @@ bool checkHeaderRoiWithBg(const uint8_t *frame, uint32_t fw, uint32_t fh, PixelF
     const int bgLuma = modalBin * 8 + 4;
     const bool darkMode = bgLuma <= 76;
     const bool lightMode = bgLuma >= 176;
-    if (!darkMode && !lightMode) return false;
 
     int nearBg = 0, highContrast = 0;
     int sumR = 0, sumG = 0, sumB = 0;
@@ -1281,12 +1325,15 @@ bool checkHeaderRoiWithBg(const uint8_t *frame, uint32_t fw, uint32_t fh, PixelF
     const uint8_t mR = (uint8_t)(sumR / nearBg);
     const uint8_t mG = (uint8_t)(sumG / nearBg);
     const uint8_t mB = (uint8_t)(sumB / nearBg);
-    // Allow luma 63..76 ONLY for Google Maps teal-green headers (so detectNavApp explicitly identifies "google"!)
-    if (bgLuma > 62 && bgLuma < 176 && !isGoogleMapsTeal(mR, mG, mB)) return false;
+    // Allow mid-range luminance ONLY for Google Maps teal-green or Baidu expressway bright-green headers.
+    const bool isTeal = isGoogleMapsTeal(mR, mG, mB);
+    const bool isBaiduGreen = isBaiduExpresswayGreen(mR, mG, mB);
+    if (!darkMode && !lightMode && !isTeal && !isBaiduGreen) return false;
+    if (bgLuma > 62 && bgLuma < 176 && !isTeal && !isBaiduGreen) return false;
     if (medROut) *medROut = mR;
     if (medGOut) *medGOut = mG;
     if (medBOut) *medBOut = mB;
-    if (isDarkOut) *isDarkOut = darkMode;
+    if (isDarkOut) *isDarkOut = isBaiduGreen ? true : darkMode;
     return true;
 }
 
@@ -1308,11 +1355,13 @@ CardBox detectGuidanceCard(const uint8_t *frame, uint32_t fw, uint32_t fh, Pixel
     // Evaluate BOTH LHD and RHD probes (normal top AND UI-shifted y=20%..36% when top CarPlay toolbar pops out).
     // Require CarPlay Dock presence on the candidate side so BMW Home screen music tiles are NEVER mistaken for cards!
     struct Probe { int side; RoiPct roi; };
-    const Probe probes[4] = {
+    const Probe probes[6] = {
         {1, {12.0f, 4.0f, 22.0f, 18.0f}},
         {1, {12.0f, 20.0f, 22.0f, 12.0f}},
+        {1, {12.0f, 2.5f, 22.0f, 9.0f}},
         {2, {66.0f, 4.0f, 22.0f, 18.0f}},
         {2, {66.0f, 20.0f, 22.0f, 12.0f}},
+        {2, {66.0f, 2.5f, 22.0f, 9.0f}},
     };
 
     const bool dockLeft = hasCarplayDock(frame, fw, fh, fmt, 1);
@@ -1390,7 +1439,7 @@ CardBox detectGuidanceCard(const uint8_t *frame, uint32_t fw, uint32_t fh, Pixel
     }
 
     float bestScore = -1.0f;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 6; i++) {
         if (probes[i].side == 1 && !dockLeft) continue;
         if (probes[i].side == 2 && !dockRight) continue;
         uint8_t bgR = 0, bgG = 0, bgB = 0;
@@ -1520,7 +1569,7 @@ CardBox detectGuidanceCard(const uint8_t *frame, uint32_t fw, uint32_t fh, Pixel
             }
         }
         const int cardH = cardBot - cardY0;
-        if (cardH < (int)(fh * 0.10f)) continue;
+        if (cardH < (int)(fh * 0.08f)) continue;
 
         // Full-width dark menu guard: if the exact same menu background continues across screen center [45%..55%], reject!
         const int midX0 = (int)(fw * 0.45f);
@@ -1577,7 +1626,7 @@ CardBox detectGuidanceCard(const uint8_t *frame, uint32_t fw, uint32_t fh, Pixel
         if (outerEdge >= 0.40f) score += 25.0f;
         if (cardW >= (int)(fw * 0.24f) && cardW <= (int)(fw * 0.39f) && cardY0 <= (int)(fh * 0.18f)) score += 15.0f;
         if (isDark && (int)bgB >= (int)bgR + 8 && bgR <= 38) score += 12.0f;
-        if (i == 0 || i == 2) score += 8.0f;
+        if (i == 0 || i == 3) score += 8.0f;
 
         // Probe edges can include the bright Dock. Score a featureless interior
         // below a competing header containing actual glyphs.
@@ -1664,17 +1713,20 @@ std::string detectNavApp(const uint8_t *frame, uint32_t fw, uint32_t fh, PixelFo
         }
     }
 
-    // 3. Distinguish Amap deep navy vs Baidu/Apple neutral charcoal or daylight light card (requires valid CarPlay card)
+    // 3. Distinguish Amap deep navy vs Baidu/Apple neutral charcoal, Baidu expressway bright green, or daylight light card
     if (!card || !card->valid) return "unknown";
+    if (isBaiduExpresswayGreen(card->bgR, card->bgG, card->bgB)) return "baidu";
     const RectPx r{card->x0, card->y0, card->x1, std::min(card->y1, card->y0 + (int)(fh * 0.24f))};
-    int amapDark = 0, baiduNeutral = 0, samples = 0;
+    int amapDark = 0, baiduNeutral = 0, baiduGreen = 0, samples = 0;
     for (int y = r.y0; y < r.y1; y += 4) {
         for (int x = r.x0; x < r.x1; x += 6) {
             uint8_t cR, cG, cB;
             readRgb(frame, fw, fmt, x, y, cR, cG, cB);
             const int mx = std::max(cR, std::max(cG, cB));
             const int ch = chromaOf(cR, cG, cB);
-            if ((cB <= 60 && (int)cB >= (int)cR + 6 && (int)cB > (int)cG + 3) ||
+            if (isBaiduExpresswayGreen(cR, cG, cB)) {
+                baiduGreen++;
+            } else if ((cB <= 60 && (int)cB >= (int)cR + 6 && (int)cB > (int)cG + 3) ||
                 (mx < 28 && (int)cB >= (int)cR + 3 && (int)cB >= (int)cG + 2)) {
                 amapDark++;
             } else if (mx >= 22 && ((mx <= 60 && ch <= 14) || lumaOf(cR, cG, cB) >= 176)) {
@@ -1686,6 +1738,7 @@ std::string detectNavApp(const uint8_t *frame, uint32_t fw, uint32_t fh, PixelFo
         }
     }
     if (samples > 30) {
+        if ((float)baiduGreen / (float)samples >= 0.45f) return "baidu";
         if ((float)amapDark / (float)samples >= 0.45f) return "amap";
         if ((float)baiduNeutral / (float)samples >= 0.45f) return "baidu";
     }

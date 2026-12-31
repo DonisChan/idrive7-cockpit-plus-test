@@ -8691,11 +8691,11 @@ function inBox(x, y, box) {
         assert.strictEqual(mg.visible, true, 'offline-changed GPU marquee must reveal once drained');
         rReal.close();
 
-        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.13 / 1.2.27 / 2.9.19 / 2.9.15 versions
+        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.14 / 1.2.28 / 2.9.19 / 2.9.15 versions
         const appSpec2 = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
         assert.strictEqual(appSpec2.memoryKB, undefined, 'app.json must NOT set memoryKB override');
-        assert.strictEqual(appSpec2.version, '0.10.13', 'app.json version must be 0.10.13');
-        assert.strictEqual(appSpec2.requires['cockpit-fullview'], '1.2.27', 'app.json must require cockpit-fullview 1.2.27');
+        assert.strictEqual(appSpec2.version, '0.10.14', 'app.json version must be 0.10.14');
+        assert.strictEqual(appSpec2.requires['cockpit-fullview'], '1.2.28', 'app.json must require cockpit-fullview 1.2.28');
         assert.strictEqual(appSpec2.requires['waze-on-cluster'], '2.9.19', 'app.json must require waze-on-cluster 2.9.19');
         assert.strictEqual(appSpec2.requires['cluster-render'], '2.9.15', 'app.json must require cluster-render 2.9.15');
         const brakeItem = appSpec2.settings.find((it) => it && it.key === 'brakeIndicator');

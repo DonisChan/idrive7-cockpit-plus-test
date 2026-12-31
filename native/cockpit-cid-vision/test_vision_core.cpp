@@ -1926,6 +1926,129 @@ int main() {
         }
     }
 
+    // 27. Real-car 2026-12-31 photo regressions (all compatible with Amap/Google/Waze)
+    {
+        VisionConfig cfg;
+        // 27a. Single-line slim dark Baidu header (y=14..94) + bright sky/overpass/narrow grass 3D + bottom lane bar
+        {
+            std::vector<uint8_t> img((size_t)fw * fh * 4, 255);
+            fillRectBgra(img, fw, fh, 0, 0, fw, fh, 30, 40, 56);
+            fillRectBgra(img, fw, fh, 0, 0, 144, fh, 224, 228, 232);
+            // Slim single-line header (80px tall = 11.1% of 720p)
+            fillRectBgra(img, fw, fh, 158, 14, 810, 94, 24, 24, 24);
+            fillRectBgra(img, fw, fh, 190, 28, 236, 80, 248, 248, 248);
+            fillRectBgra(img, fw, fh, 260, 34, 420, 74, 244, 244, 244);
+            // Framed 3D sky + green grass + dark road + yellow lane lines
+            fillRectBgra(img, fw, fh, 158, 96, 810, 230, 150, 198, 244);
+            fillRectBgra(img, fw, fh, 158, 230, 810, 540, 56, 162, 82);
+            for (int y = 230; y < 540; ++y) {
+                const int halfW = 36 + (y - 230) * 180 / 310;
+                fillRectBgra(img, fw, fh, 484 - halfW, y, 484 + halfW, y + 1, 36, 38, 42);
+                fillRectBgra(img, fw, fh, 484 - halfW / 3, y, 484 - halfW / 3 + 10, y + 1, 248, 204, 34);
+                fillRectBgra(img, fw, fh, 484 + halfW / 3 - 10, y, 484 + halfW / 3, y + 1, 248, 204, 34);
+            }
+            fillRectBgra(img, fw, fh, 158, 542, 810, 610, 92, 86, 80);
+            for (int i = 0; i < 4; ++i) drawUpArrowBgra(img, fw, fh, 390 + i * 56, 550, 242, 242, 242);
+            CardBox c = detectGuidanceCard(img.data(), fw, fh, PixelFormat::BGRA32);
+            assert(c.valid && detectNavApp(img.data(), fw, fh, PixelFormat::BGRA32, &c) == "baidu");
+            VisionPipeline pipe;
+            LaneResult l; JunctionResult j;
+            pipe.processFrame(img.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &l, &j);
+            pipe.processFrame(img.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &l, &j);
+            assert(j.active);
+        }
+
+        // 27b. Baidu expressway bright-green single-line header (RGB 14,158,76) -> "baidu" & j.active,
+        //      while Google Maps teal header (RGB 1,98,99) remains "google".
+        {
+            std::vector<uint8_t> img((size_t)fw * fh * 4, 255);
+            fillRectBgra(img, fw, fh, 0, 0, fw, fh, 30, 40, 56);
+            fillRectBgra(img, fw, fh, 0, 0, 144, fh, 224, 228, 232);
+            fillRectBgra(img, fw, fh, 158, 14, 810, 98, 14, 158, 76);
+            fillRectBgra(img, fw, fh, 190, 30, 236, 82, 248, 248, 248);
+            fillRectBgra(img, fw, fh, 260, 34, 420, 76, 244, 244, 244);
+            fillRectBgra(img, fw, fh, 158, 100, 810, 230, 145, 196, 242);
+            fillRectBgra(img, fw, fh, 158, 230, 810, 540, 48, 156, 78);
+            for (int y = 230; y < 540; ++y) {
+                const int halfW = 36 + (y - 230) * 180 / 310;
+                fillRectBgra(img, fw, fh, 484 - halfW, y, 484 + halfW, y + 1, 36, 38, 42);
+                fillRectBgra(img, fw, fh, 484 - 6, y, 484 + 6, y + 1, 248, 204, 34);
+            }
+            fillRectBgra(img, fw, fh, 158, 542, 810, 610, 18, 132, 68);
+            CardBox c = detectGuidanceCard(img.data(), fw, fh, PixelFormat::BGRA32);
+            assert(c.valid && detectNavApp(img.data(), fw, fh, PixelFormat::BGRA32, &c) == "baidu");
+            VisionPipeline pipe;
+            LaneResult l; JunctionResult j;
+            pipe.processFrame(img.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &l, &j);
+            pipe.processFrame(img.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &l, &j);
+            assert(j.active);
+
+            std::vector<uint8_t> gImg((size_t)fw * fh * 4, 255);
+            fillRectBgra(gImg, fw, fh, 0, 0, fw, fh, 26, 34, 46);
+            fillRectBgra(gImg, fw, fh, 0, 0, 144, fh, 224, 228, 232);
+            fillRectBgra(gImg, fw, fh, 158, 14, 810, 158, 1, 98, 99);
+            fillRectBgra(gImg, fw, fh, 190, 44, 246, 114, 248, 248, 248);
+            fillRectBgra(gImg, fw, fh, 270, 52, 520, 96, 244, 244, 244);
+            CardBox gc = detectGuidanceCard(gImg.data(), fw, fh, PixelFormat::BGRA32);
+            assert(gc.valid && detectNavApp(gImg.data(), fw, fh, PixelFormat::BGRA32, &gc) == "google");
+        }
+
+        // 27c. Nighttime deep-blue glowing overpass 3D diagram (no green grass, no yellow arrow)
+        {
+            std::vector<uint8_t> img((size_t)fw * fh * 4, 255);
+            fillRectBgra(img, fw, fh, 0, 0, fw, fh, 24, 38, 58);
+            fillRectBgra(img, fw, fh, 0, 0, 144, fh, 224, 228, 232);
+            fillRectBgra(img, fw, fh, 158, 14, 810, 158, 24, 24, 24);
+            fillRectBgra(img, fw, fh, 196, 46, 256, 116, 248, 248, 248);
+            fillRectBgra(img, fw, fh, 290, 50, 580, 96, 240, 240, 240);
+            // Deep blue night sky & asphalt card with glowing blue overpass ribbon
+            fillRectBgra(img, fw, fh, 158, 160, 810, 540, 18, 32, 58);
+            for (int y = 220; y < 540; ++y) {
+                const int halfW = 30 + (y - 220) * 160 / 320;
+                fillRectBgra(img, fw, fh, 484 - halfW, y, 484 + halfW, y + 1, 34, 38, 46);
+                // Glowing blue overpass path
+                fillRectBgra(img, fw, fh, 484 - halfW / 2, y, 484 - halfW / 2 + 32, y + 1, 20, 115, 245);
+                // Subtle textured white dashed lane dividers
+                if ((y / 12) % 2 == 0) {
+                    fillRectBgra(img, fw, fh, 484 - 3, y, 484 + 3, y + 1, 210, 220, 235);
+                }
+            }
+            // High-contrast vertical ramp signpost on right edge of card
+            fillRectBgra(img, fw, fh, 796, 160, 810, 540, 82, 112, 156);
+            CardBox c = detectGuidanceCard(img.data(), fw, fh, PixelFormat::BGRA32);
+            assert(c.valid && detectNavApp(img.data(), fw, fh, PixelFormat::BGRA32, &c) == "baidu");
+            VisionPipeline pipe;
+            LaneResult l; JunctionResult j;
+            pipe.processFrame(img.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &l, &j);
+            pipe.processFrame(img.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &l, &j);
+            assert(j.active);
+        }
+
+        // 27d. 2D green-grass + dark asphalt crosswalk (38,40,44) + bottom yellow arrow MUST NOT be prematurely clipped
+        {
+            std::vector<uint8_t> img((size_t)fw * fh * 4, 255);
+            fillRectBgra(img, fw, fh, 0, 0, fw, fh, 72, 86, 108);
+            fillRectBgra(img, fw, fh, 0, 0, 144, fh, 224, 228, 232);
+            fillRectBgra(img, fw, fh, 158, 14, 810, 158, 24, 24, 24);
+            fillRectBgra(img, fw, fh, 196, 46, 256, 116, 248, 248, 248);
+            fillRectBgra(img, fw, fh, 290, 50, 580, 96, 240, 240, 240);
+            // Green grass top + dark asphalt road bottom with white crosswalk & yellow turn arrow
+            fillRectBgra(img, fw, fh, 158, 160, 810, 320, 40, 186, 86);
+            fillRectBgra(img, fw, fh, 158, 320, 810, 540, 38, 40, 44);
+            for (int x = 180; x < 780; x += 48) {
+                fillRectBgra(img, fw, fh, x, 324, x + 24, 340, 230, 232, 236);
+            }
+            fillRectBgra(img, fw, fh, 420, 420, 560, 495, 252, 206, 36);
+            CardBox c = detectGuidanceCard(img.data(), fw, fh, PixelFormat::BGRA32);
+            assert(c.valid && detectNavApp(img.data(), fw, fh, PixelFormat::BGRA32, &c) == "baidu");
+            VisionPipeline pipe;
+            LaneResult l; JunctionResult j;
+            pipe.processFrame(img.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &l, &j);
+            pipe.processFrame(img.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &l, &j);
+            assert(j.active && j.box.h >= 42.0f);
+        }
+    }
+
     std::printf("cockpit-cid-vision BGRA32 & Amap/Baidu LHD/RHD tests: ALL PASSED\n");
     return 0;
 }

@@ -1,7 +1,7 @@
 {
   "id": "cockpit-fullview",
   "kind": "tool",
-  "version": "1.2.27",
+  "version": "1.2.28",
   "title": "Cockpit+ FullView Companion",
   "description": "Configures waze-on-cluster for pure 1632x720 FullView CarPlay/AMAP/Baidu map projection alongside Cockpit+, and bundles the on-demand C++ CID vision daemon, Amap OEM lane injector, passive iOS <17.4 CarPlay /dev/shm nav bridge, phone calibration web UI & QR diagnostic log exporter",
   "author": "Hyperionism",
