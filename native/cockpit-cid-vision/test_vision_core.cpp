@@ -1851,6 +1851,81 @@ int main() {
         }
     }
 
+    // 26. Baidu real-car regression:
+    //     26a. Negative: dark Baidu header (24,24,24) + muted gray-brown lane bar (92,86,80) + open night map below
+    //          (with diagonal roads, POI blocks & blue route bubble) MUST NOT trigger a false 3D junction!
+    //     26b. Positive: dark Baidu header (24,24,24) + fully framed 3D junction photo (y=160..540)
+    //          + gray-brown lane bar at bottom (y=542..610) MUST trigger 3D junction.
+    {
+        VisionConfig cfg;
+        // 26a. Negative
+        {
+            std::vector<uint8_t> img((size_t)fw * fh * 4, 255);
+            // Open night map background
+            fillRectBgra(img, fw, fh, 0, 0, fw, fh, 34, 46, 66);
+            // Diagonal bright roads & POI text blocks across open map (crossing x=810 seamlessly)
+            for (int y = 260; y < 640; ++y) {
+                const int rx = 180 + (y - 260) * 2;
+                fillRectBgra(img, fw, fh, rx, y, std::min((int)fw, rx + 26), y + 2, 138, 148, 162);
+            }
+            for (int row = 0; row < 4; ++row) {
+                fillRectBgra(img, fw, fh, 200 + row * 110, 310 + row * 50, 290 + row * 110, 336 + row * 50, 205, 212, 220);
+            }
+            // Blue route bubble right below candidate zone
+            fillRectBgra(img, fw, fh, 220, 560, 680, 636, 46, 118, 228);
+            // Bright CarPlay dock on left
+            fillRectBgra(img, fw, fh, 0, 0, 144, fh, 220, 224, 228);
+            // Baidu dark neutral header card (x=158..810, y=14..158)
+            fillRectBgra(img, fw, fh, 158, 14, 810, 158, 24, 24, 24);
+            fillRectBgra(img, fw, fh, 196, 46, 256, 116, 248, 248, 248);
+            fillRectBgra(img, fw, fh, 290, 50, 580, 96, 240, 240, 240);
+            // Muted gray-brown 4-lane bar attached directly under header (y=160..248)
+            fillRectBgra(img, fw, fh, 158, 160, 810, 248, 92, 86, 80);
+            for (int i = 0; i < 4; ++i) {
+                drawUpArrowBgra(img, fw, fh, 390 + i * 56, 174, 242, 242, 242);
+            }
+            CardBox c = detectGuidanceCard(img.data(), fw, fh, PixelFormat::BGRA32);
+            assert(c.valid && detectNavApp(img.data(), fw, fh, PixelFormat::BGRA32, &c) == "baidu");
+            VisionPipeline pipe;
+            LaneResult l; JunctionResult j;
+            pipe.processFrame(img.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &l, &j);
+            pipe.processFrame(img.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &l, &j);
+            assert(!j.active);
+        }
+
+        // 26b. Positive: real Baidu 3D junction framed between header and bottom lane bar
+        {
+            std::vector<uint8_t> img((size_t)fw * fh * 4, 255);
+            fillRectBgra(img, fw, fh, 0, 0, fw, fh, 34, 46, 66);
+            fillRectBgra(img, fw, fh, 0, 0, 144, fh, 220, 224, 228);
+            // Baidu dark neutral header card
+            fillRectBgra(img, fw, fh, 158, 14, 810, 158, 24, 24, 24);
+            fillRectBgra(img, fw, fh, 196, 46, 256, 116, 248, 248, 248);
+            fillRectBgra(img, fw, fh, 290, 50, 580, 96, 240, 240, 240);
+            // Framed 3D junction diagram (blue sky + green grass + dark road + yellow lane stripes)
+            fillRectBgra(img, fw, fh, 158, 160, 810, 250, 38, 108, 212);
+            fillRectBgra(img, fw, fh, 158, 250, 810, 540, 52, 168, 86);
+            for (int y = 250; y < 540; ++y) {
+                const int halfW = 36 + (y - 250) * 180 / 290;
+                fillRectBgra(img, fw, fh, 484 - halfW, y, 484 + halfW, y + 1, 36, 38, 42);
+                fillRectBgra(img, fw, fh, 484 - halfW / 3, y, 484 - halfW / 3 + 10, y + 1, 248, 204, 34);
+                fillRectBgra(img, fw, fh, 484 + halfW / 3 - 10, y, 484 + halfW / 3, y + 1, 248, 204, 34);
+            }
+            // Muted gray-brown lane bar at BOTTOM of 3D junction
+            fillRectBgra(img, fw, fh, 158, 542, 810, 610, 92, 86, 80);
+            for (int i = 0; i < 4; ++i) {
+                drawUpArrowBgra(img, fw, fh, 390 + i * 56, 550, 242, 242, 242);
+            }
+            CardBox c = detectGuidanceCard(img.data(), fw, fh, PixelFormat::BGRA32);
+            assert(c.valid && detectNavApp(img.data(), fw, fh, PixelFormat::BGRA32, &c) == "baidu");
+            VisionPipeline pipe;
+            LaneResult l; JunctionResult j;
+            pipe.processFrame(img.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &l, &j);
+            pipe.processFrame(img.data(), fw, fh, PixelFormat::BGRA32, cfg, true, true, &l, &j);
+            assert(j.active);
+        }
+    }
+
     std::printf("cockpit-cid-vision BGRA32 & Amap/Baidu LHD/RHD tests: ALL PASSED\n");
     return 0;
 }

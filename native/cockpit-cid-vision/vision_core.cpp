@@ -883,10 +883,12 @@ bool tryExtractJunctionRect(const uint8_t *frame, uint32_t fw, uint32_t fh, Pixe
     const float lowerMean = lowerCount > 0 ? (float)lowerLumaSum / (float)lowerCount : 0.0f;
 
     (void)mirroredRhd;
-    auto edgeContrastRatio = [&](int edgeX) -> float {
+    auto edgeContrastRange = [&](int edgeX, int yStart, int yEnd) -> float {
         if (edgeX - 5 < 0 || edgeX + 5 >= (int)fw) return 0.0f;
+        const int y0 = std::max(0, yStart);
+        const int y1 = std::min((int)fh, yEnd);
         int contrast = 0, samples = 0;
-        for (int y = r.y0 + 12; y < r.y1 - 12; y += 6) {
+        for (int y = y0; y < y1; y += 6) {
             uint8_t rIn, gIn, bIn, rOut, gOut, bOut;
             readRgb(frame, fw, fmt, edgeX - 5, y, rIn, gIn, bIn);
             readRgb(frame, fw, fmt, edgeX + 5, y, rOut, gOut, bOut);
@@ -898,11 +900,18 @@ bool tryExtractJunctionRect(const uint8_t *frame, uint32_t fw, uint32_t fh, Pixe
         }
         return samples > 0 ? (float)contrast / (float)samples : 0.0f;
     };
+    auto edgeContrastRatio = [&](int edgeX) -> float {
+        return edgeContrastRange(edgeX, r.y0 + 12, r.y1 - 12);
+    };
     const float leftBorder = edgeContrastRatio(r.x0);
     const float rightBorder = edgeContrastRatio(r.x1);
     const float borderRatio = std::max(leftBorder, rightBorder);
     const float minSideBorder = std::min(leftBorder, rightBorder);
     const float innerBorder = mirroredRhd ? leftBorder : rightBorder;
+    const int innerX = mirroredRhd ? r.x0 : r.x1;
+    const int midY = r.y0 + (rh * 40) / 100;
+    const float upperInnerBorder = edgeContrastRange(innerX, r.y0 + 8, midY);
+    const float lowerInnerBorder = edgeContrastRange(innerX, midY, r.y1 - 8);
     auto horizContrastRatio = [&](int edgeY) -> float {
         if (edgeY - 3 < 0 || edgeY + 3 >= (int)fh) return 0.0f;
         int contrast = 0, samples = 0;
@@ -928,10 +937,57 @@ bool tryExtractJunctionRect(const uint8_t *frame, uint32_t fw, uint32_t fh, Pixe
                                 (std::fabs(upperMean - lowerMean) >= 22.0f && borderRatio >= 0.35f && deepAccentRatio >= 0.02f));
     const bool isRealViewPhoto = !requireTopSeam && richCells >= 6 && texRatio >= 0.12f &&
                                  minSideBorder >= 0.40f && innerBorder >= 0.42f && borderRatio >= 0.35f &&
+                                 upperInnerBorder >= 0.35f && lowerInnerBorder >= 0.42f &&
                                  r.y0 <= (int)(fh * 0.36f) &&
                                  topEdgeRatio >= 0.25f &&
                                  (roadRatio >= 0.04f || std::fabs(upperMean - lowerMean) >= 14.0f || meanChroma >= 12.0f);
     if (!isSchematicJunction && !isChromatic3d && !isRealViewPhoto) return false;
+    // Reject Baidu/CarPlay top muted lane-bar sitting directly over open map (no framed 3D photo below).
+    {
+        int bestSeamY = -1;
+        float bestSeamRatio = 0.0f;
+        const int seamMinY = r.y0 + (rh * 14) / 100;
+        const int seamMaxY = r.y0 + (rh * 38) / 100;
+        for (int sy = seamMinY; sy <= seamMaxY; sy += 2) {
+            const float hr = horizContrastRatio(sy);
+            if (hr > bestSeamRatio) {
+                bestSeamRatio = hr;
+                bestSeamY = sy;
+            }
+        }
+        if (bestSeamY > r.y0 + 12 && bestSeamRatio >= 0.60f) {
+            const int bandY0 = r.y0 + 4;
+            const int bandY1 = bestSeamY - 4;
+            const int marginW = std::max(16, (rw * 20) / 100);
+            int flatHits = 0, flatTotal = 0, chromaSum = 0, chromaTotal = 0;
+            for (int sideIdx = 0; sideIdx < 2; ++sideIdx) {
+                const int sx0 = sideIdx == 0 ? (r.x0 + 4) : std::max(r.x0 + 4, r.x1 - marginW);
+                const int sx1 = sideIdx == 0 ? std::min(r.x1 - 4, r.x0 + marginW) : (r.x1 - 4);
+                for (int y = bandY0; y < bandY1; y += 4) {
+                    uint8_t prevR = 0, prevG = 0, prevB = 0;
+                    bool hasPrev = false;
+                    for (int x = sx0; x < sx1; x += 4) {
+                        uint8_t cR, cG, cB;
+                        readRgb(frame, fw, fmt, x, y, cR, cG, cB);
+                        chromaSum += chromaOf(cR, cG, cB);
+                        chromaTotal++;
+                        if (hasPrev) {
+                            if (colorDistL1(cR, cG, cB, prevR, prevG, prevB) <= 18) flatHits++;
+                            flatTotal++;
+                        }
+                        prevR = cR; prevG = cG; prevB = cB;
+                        hasPrev = true;
+                    }
+                }
+            }
+            const float flatRatio = flatTotal > 0 ? (float)flatHits / (float)flatTotal : 0.0f;
+            const float sideChroma = chromaTotal > 0 ? (float)chromaSum / (float)chromaTotal : 99.0f;
+            const float belowInner = edgeContrastRange(innerX, bestSeamY + 8, r.y1 - 8);
+            if (flatRatio >= 0.80f && sideChroma <= 22.0f && belowInner < 0.55f) {
+                return false;
+            }
+        }
+    }
     // A road or ETA pill can give one strong vertical edge on an open map.
     // Require independent horizontal seams and both sides of the inset.
     float bottom = 0, top = topEdgeRatio;
@@ -976,6 +1032,24 @@ bool findAdaptiveJunctionInCard(const uint8_t *frame, uint32_t fw, uint32_t fh, 
     const int scanY1 = std::min((int)fh - 4, (int)(fh * 0.93f));
     if (scanY1 - scanY0 < (int)(fh * 0.22f)) return false;
 
+    const int innerEdgeX = (card.side == 2) ? card.x0 : card.x1;
+    auto rowHasInnerEdge = [&](int y) -> bool {
+        if (y < 0 || y >= (int)fh) return false;
+        const int offs[2] = {6, 10};
+        for (int oi = 0; oi < 2; ++oi) {
+            const int d = offs[oi];
+            if (innerEdgeX - d < 0 || innerEdgeX + d >= (int)fw) continue;
+            uint8_t rA, gA, bA, rB, gB, bB;
+            readRgb(frame, fw, fmt, innerEdgeX - d, y, rA, gA, bA);
+            readRgb(frame, fw, fmt, innerEdgeX + d, y, rB, gB, bB);
+            if (colorDistL1(rA, gA, bA, rB, gB, bB) >= 28 ||
+                std::abs(lumaOf(rA, gA, bA) - lumaOf(rB, gB, bB)) >= 18) {
+                return true;
+            }
+        }
+        return false;
+    };
+
     std::vector<uint8_t> rowActive((size_t)(scanY1 - scanY0), 0);
     for (int y = scanY0; y < scanY1; y += 2) {
         int diagPx = 0, hiChromaPx = 0, nonBgPx = 0, texPx = 0, texTot = 0, tot = 0;
@@ -1001,7 +1075,7 @@ bool findAdaptiveJunctionInCard(const uint8_t *frame, uint32_t fw, uint32_t fh, 
         const float nonBgR = (float)nonBgPx / (float)tot;
         const float texR = texTot > 0 ? (float)texPx / (float)texTot : 0.0f;
         // Require >=22% diagram color per row so the small ~10%-wide green [出口] exit badge in the header never triggers!
-        if (diagR >= 0.22f || (hiChR >= 0.22f && nonBgR >= 0.50f) || (nonBgR >= 0.54f && texR >= 0.14f)) {
+        if (diagR >= 0.22f || (hiChR >= 0.22f && nonBgR >= 0.50f) || (nonBgR >= 0.54f && texR >= 0.14f && rowHasInnerEdge(y))) {
             rowActive[(size_t)(y - scanY0)] = 1;
             if (y + 1 < scanY1) rowActive[(size_t)(y + 1 - scanY0)] = 1;
         }
@@ -1036,20 +1110,73 @@ bool findAdaptiveJunctionInCard(const uint8_t *frame, uint32_t fw, uint32_t fh, 
     // (require strong color delta or junction diagram/texture so dark bottom lane strips are never swallowed)
     auto rowNonBg = [&](int y) -> bool {
         if (y < scanY0 || y >= scanY1) return false;
-        int nb = 0, bgHits = 0, tot = 0;
+        int nb = 0, bgHits = 0, diagCnt = 0, tot = 0;
         for (int x = x0; x < x1; x += 6) {
             uint8_t r, g, b;
             readRgb(frame, fw, fmt, x, y, r, g, b);
             const int dBg = colorDistL1(r, g, b, card.bgR, card.bgG, card.bgB);
+            const bool isDiag = isJunctionDiagramColor(r, g, b);
+            if (isDiag) diagCnt++;
             if (dBg <= 28) bgHits++;
-            if (isJunctionDiagramColor(r, g, b) || dBg > 58) nb++;
+            if (isDiag || dBg > 58) nb++;
             tot++;
         }
         if (tot == 0 || ((float)bgHits / (float)tot >= 0.40f)) return false;
+        if ((float)diagCnt / (float)tot < 0.18f && !rowHasInnerEdge(y)) return false;
         return ((float)nb / (float)tot >= 0.48f);
     };
+    auto isMutedBottomLaneStripStart = [&](int y) -> bool {
+        if (y - 3 < 0 || y + 6 >= (int)fh) return false;
+        int seamHits = 0, seamTot = 0;
+        for (int x = x0 + 8; x < x1 - 8; x += 6) {
+            uint8_t rA, gA, bA, rB, gB, bB;
+            readRgb(frame, fw, fmt, x, y - 3, rA, gA, bA);
+            readRgb(frame, fw, fmt, x, y + 4, rB, gB, bB);
+            if (colorDistL1(rA, gA, bA, rB, gB, bB) > 48) seamHits++;
+            seamTot++;
+        }
+        if (seamTot == 0 || ((float)seamHits / (float)seamTot < 0.60f)) return false;
+        const int marginW = std::max(16, (cw * 20) / 100);
+        const int probeY = y + 6;
+        int flatHits = 0, flatTot = 0, chromaSum = 0, chromaTot = 0, diagCnt = 0;
+        for (int sideIdx = 0; sideIdx < 2; ++sideIdx) {
+            const int sx0 = sideIdx == 0 ? x0 : std::max(x0, x1 - marginW);
+            const int sx1 = sideIdx == 0 ? std::min(x1, x0 + marginW) : x1;
+            uint8_t prevR = 0, prevG = 0, prevB = 0;
+            bool hasPrev = false;
+            for (int x = sx0; x < sx1; x += 4) {
+                uint8_t r, g, b;
+                readRgb(frame, fw, fmt, x, probeY, r, g, b);
+                if (isJunctionDiagramColor(r, g, b)) diagCnt++;
+                chromaSum += chromaOf(r, g, b);
+                chromaTot++;
+                if (hasPrev) {
+                    if (colorDistL1(r, g, b, prevR, prevG, prevB) <= 18) flatHits++;
+                    flatTot++;
+                }
+                prevR = r; prevG = g; prevB = b;
+                hasPrev = true;
+            }
+        }
+        if (diagCnt > 0 || chromaTot == 0 || flatTot == 0) return false;
+        return ((float)flatHits / (float)flatTot >= 0.80f) && ((float)chromaSum / (float)chromaTot <= 24.0f);
+    };
     while (jy0 > scanY0 && rowNonBg(jy0 - 1)) jy0--;
-    while (jy1 < scanY1 && rowNonBg(jy1)) jy1++;
+    while (jy1 < scanY1 && rowNonBg(jy1)) {
+        if ((jy1 - jy0) >= (int)(fh * 0.24f) && isMutedBottomLaneStripStart(jy1)) break;
+        jy1++;
+    }
+    // Also trim back if the initial active band already swallowed a muted gray-brown lane bar at its bottom.
+    if ((jy1 - jy0) >= (int)(fh * 0.30f)) {
+        const int trimMinY = jy0 + (int)(fh * 0.24f);
+        const int trimMaxY = jy1 - (int)(fh * 0.04f);
+        for (int y = trimMinY; y < trimMaxY; ++y) {
+            if (isMutedBottomLaneStripStart(y)) {
+                jy1 = y;
+                break;
+            }
+        }
+    }
 
     // Trim horizontal bounds tightly to diagram/photo columns inside [card.x0 .. card.x1]
     int jx0 = card.x0 + 2;
@@ -2298,7 +2425,13 @@ void VisionPipeline::processFrame(const uint8_t *frame, uint32_t fw, uint32_t fh
         if (extractJunction3d(frame, fw, fh, fmt, cfg, &curJunc, side, card.valid ? &card : nullptr)) {
             if (freshJunction_ && sameBox(curJunc.box, pendingJunction_)) juncHitStreak_ = 1;
             if (!sameBox(curJunc.box,pendingJunction_)) {
-                juncHitStreak_ = juncCommitted_ && sameMovedJunction(lastJunc_, curJunc) ? 1 : 0;
+                const bool expanding = !juncCommitted_ && juncHitStreak_ == 1 &&
+                    std::fabs(curJunc.box.x - pendingJunction_.x) < 2.5f &&
+                    std::fabs(curJunc.box.y - pendingJunction_.y) < 4.0f &&
+                    std::fabs(curJunc.box.w - pendingJunction_.w) < 3.5f &&
+                    curJunc.box.h >= pendingJunction_.h - 4.0f &&
+                    curJunc.box.h <= pendingJunction_.h + 22.0f;
+                juncHitStreak_ = (expanding || (juncCommitted_ && sameMovedJunction(lastJunc_, curJunc))) ? 1 : 0;
                 juncCommitted_ = false;
             }
             pendingJunction_ = curJunc.box;

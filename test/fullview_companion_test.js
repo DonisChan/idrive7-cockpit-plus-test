@@ -1999,10 +1999,10 @@ function testV01011Customizations() {
   const { NavTracker } = require(path.join(builtJsDir, 'nav_tracker.js'));
   const { CidVisionClient } = require(path.join(builtJsDir, 'cid_vision_client.js'));
 
-  // 1. cockpit-fullview/component.json (1.2.26, includes cockpit_nav_bridge.js & all 5 units with 'from')
+  // 1. cockpit-fullview/component.json (1.2.27, includes cockpit_nav_bridge.js & all 5 units with 'from')
   const compPath = path.join(ROOT, 'tools', 'cockpit-fullview', 'component.json');
   const comp = JSON.parse(fs.readFileSync(compPath, 'utf8'));
-  assert.strictEqual(comp.version, '1.2.26');
+  assert.strictEqual(comp.version, '1.2.27');
   const filesList = Array.isArray(comp.files) ? comp.files : [];
   assert.ok(filesList.some((f) => (f && f.path && String(f.path).indexOf('cockpit_nav_bridge.js') >= 0)), 'component.json must include cockpit_nav_bridge.js');
   const unitsList = Array.isArray(comp.units) ? comp.units : [];

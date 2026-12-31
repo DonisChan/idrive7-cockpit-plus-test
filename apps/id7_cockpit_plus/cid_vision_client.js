@@ -342,9 +342,8 @@ class CidVisionClient {
         const epoch = (req && req.laneEpoch) || 0;
         if (epoch !== this._laneEpoch) {
             this._laneEpoch = epoch;
-            this.state.junction.active = false;
-            this.state.junction.hash = '';
-            this._juncReadAt = 0;
+            // Keep active 3D junction decoupled from laneEpoch bumps (matches pollState)
+            // so minor turn-distance/lane transitions never flash-clear or delay the card.
             this.lastStateReadMs = 0;
             this.state.lane.active = false;
             this.state.oemLane.active = false;
@@ -438,7 +437,7 @@ class CidVisionClient {
         if (this._webInfo && this._webInfo.active && now >= this._webInfo.expiresAt) {
             this.stopPhoneCalibration();
         }
-        if (now >= this.lastStateReadMs && now - this.lastStateReadMs < 250) return this.state;
+        if (now >= this.lastStateReadMs && now - this.lastStateReadMs < 150) return this.state;
         this.lastStateReadMs = now;
 
         const stPath = path.join(this.shmDir, 'state.json');

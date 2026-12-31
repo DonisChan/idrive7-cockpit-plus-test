@@ -34,9 +34,9 @@ extern char **environ;
 namespace {
 
 constexpr int64_t kDeadmanMs = 15000;
-constexpr int64_t kGrabChangingMs = 350;
-constexpr int64_t kGrabStaticMs = 700;
-constexpr int64_t kGrabNoCardMs = 700;
+constexpr int64_t kGrabChangingMs = 220;
+constexpr int64_t kGrabStaticMs = 380;
+constexpr int64_t kGrabNoCardMs = 450;
 constexpr int64_t kGrabGoogleMs = 3000;
 constexpr int64_t kGrabTimeoutMs = 2500;
 
@@ -969,7 +969,7 @@ int main(int argc, char **argv) {
             }
         }
 
-        const int64_t grabIntervalMs = (bridging || pipeline.needsConfirmation()) ? 150 : (cachedLane.appName == "google")
+        const int64_t grabIntervalMs = (bridging || pipeline.needsConfirmation()) ? 100 : (cachedLane.appName == "google")
             ? kGrabGoogleMs
             : (!lastCardValid
                 ? kGrabNoCardMs
